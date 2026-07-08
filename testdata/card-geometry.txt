@@ -1,0 +1,33 @@
+exFAT boot sector fields, captured 2026-07-08 from /dev/sda1 (via testdata/card.img)
+
+BytesPerSectorShift:       9    (512 bytes/sector)
+SectorsPerClusterShift:    8    (256 sectors/cluster = 131072 bytes/cluster)
+ClusterHeapOffset:         32768   (sectors, relative to volume start)
+FirstClusterOfRootDirectory: 4
+FatOffset:                 16384   (sectors)
+FatLength:                 16384   (sectors)
+NumberOfFats:              1
+VolumeFlags:               (see BPB; not decoded here)
+
+Filesystem-claimed VolumeLength: 122,847,232 sectors (62.898 GB) -- matches ClusterHeapOffset + ClusterCount*SectorsPerCluster
+Filesystem-claimed ClusterCount: 479,744
+
+KNOWN DISCREPANCY (2026-07-08): f3probe confirms the physical card is genuine (usable size ==
+announced size == 58.24 GB, 122,138,624 blocks -- no fake-capacity flash). However the exFAT
+filesystem's own VolumeLength (122,847,232 sectors) exceeds the real physical capacity available
+after the partition start (122,138,624 - 32768 = 122,105,856 sectors) by 741,376 sectors (~380 MB).
+This looks like the OEM formatting tool assumed a fixed nominal capacity for "64 GB"-class cards
+(2^36 bytes = 68,719,476,736) rather than querying the card's true usable capacity, and built the
+exFAT volume to that assumption. The kernel detects this at partition-scan time and truncates the
+exposed /dev/sda1 block device to the real physical size ("p1 size ... extends beyond EOD, truncated"),
+which is why `dd if=/dev/sda1` produced a file 380 MB shorter than the filesystem's own declared size.
+
+Verified NOT a data-loss risk: the exFAT allocation bitmap (root dir entry type 0x81, FirstCluster=2,
+DataLength=59968 bytes) shows the highest allocated cluster anywhere on the card is 131,216 -- against
+a real physical capacity of 476,848 clusters (the phantom/inflated total is 479,744). All real data
+sits at barely 27% of the true available space, nowhere near the missing tail. card.img, though short
+of the filesystem's own claimed VolumeLength, is a COMPLETE capture of every real file on the card.
+
+Real usable capacity for T4.1 purposes: treat ClusterCount as 476,848, not the BPB's stated 479,744.
+Any (cluster, offset) pair referencing a cluster >= 476,848 would be pointing at genuinely nonexistent
+media and should be treated as an error, not resolved.
