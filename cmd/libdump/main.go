@@ -16,8 +16,9 @@ func main() {
 	jsonOut := flag.Bool("json", false, "emit records as JSON")
 	tree := flag.Bool("tree", false, "print the GENRE -> ARTIST -> ALBUM hierarchy from the index zone")
 	reencodeOut := flag.String("reencode", "", "re-encode eligible UTF-16 text fields to Latin-1 (spec §9b / T2.1) and write the result to this path; never overwrites the input")
+	reindexOut := flag.String("reindex", "", "rebuild the browse index with clean, collision-free album/artist grouping (spec §6.1) and write the result to this path; never overwrites the input")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: %s [--json | --tree | --reencode <out-file.LIB>] <file.LIB|file.PL>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [--json | --tree | --reencode <out.LIB> | --reindex <out.LIB>] <file.LIB|file.PL>\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -41,6 +42,8 @@ func main() {
 	}
 
 	switch {
+	case *reindexOut != "":
+		reindexCmd(f, path, *reindexOut)
 	case *reencodeOut != "":
 		reencode(f, path, *reencodeOut)
 	case *jsonOut:
@@ -83,6 +86,49 @@ func reencode(f *lib.File, inPath, outPath string) {
 		os.Exit(1)
 	}
 	fmt.Fprintf(os.Stderr, "libdump: wrote %s (%d bytes)\n", outPath, len(out))
+}
+
+// reindexCmd rebuilds the browse index (lib.File.Reindex) with clean,
+// collision-free album/artist grouping and writes the result to outPath. Like
+// reencode, it refuses to overwrite the input. The records — including their
+// exFAT (cluster, dirent) coordinates — are preserved byte-for-byte; only the
+// category table and index zone are rebuilt, so the output stays valid against
+// the same card the input was captured from.
+func reindexCmd(f *lib.File, inPath, outPath string) {
+	inAbs, err1 := filepath.Abs(inPath)
+	outAbs, err2 := filepath.Abs(outPath)
+	if err1 == nil && err2 == nil && inAbs == outAbs {
+		fmt.Fprintf(os.Stderr, "libdump: --reindex output path must not be the input file (%s)\n", inPath)
+		os.Exit(2)
+	}
+
+	before := albumNodeCount(f)
+	if err := f.Reindex(); err != nil {
+		fmt.Fprintf(os.Stderr, "libdump: reindex: %v\n", err)
+		os.Exit(1)
+	}
+	after := albumNodeCount(f)
+
+	fmt.Fprintf(os.Stderr, "libdump: reindexed %d records; ALBUM nodes %d -> %d (clean, one node per distinct album)\n",
+		len(f.Records), before, after)
+
+	out := f.Serialize()
+	if err := os.WriteFile(outPath, out, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "libdump: writing %s: %v\n", outPath, err)
+		os.Exit(1)
+	}
+	fmt.Fprintf(os.Stderr, "libdump: wrote %s (%d bytes)\n", outPath, len(out))
+}
+
+// albumNodeCount returns the number of ALBUM level-1 nodes in the index zone,
+// or 0 if the category/table is absent.
+func albumNodeCount(f *lib.File) int {
+	for _, ci := range f.IndexZone.Categories {
+		if ci.Category == "ALBUM" && len(ci.NodeTables) > 0 {
+			return len(ci.NodeTables[0].Entries)
+		}
+	}
+	return 0
 }
 
 // jsonRecord is a flattened, JSON-friendly view of lib.Record.
@@ -158,9 +204,15 @@ func dumpSummary(f *lib.File) {
 }
 
 // dumpTree prints the GENRE -> ARTIST -> ALBUM hierarchy decoded from the
-// index zone's node tables (spec §6.2). Node tables descend in level
-// within a category (GENRE runs level 3 -> 2 -> 1); this walks parent ->
-// child links starting from the level-3 (genre) table.
+// index zone's node tables (spec §6.2). Node tables descend in level within a
+// category (GENRE runs level 3 -> 2 -> 1); this walks parent -> child links
+// starting from the level-3 (genre) table.
+//
+// Two things this deliberately gets right after the §6.2/T1.6 correction: a
+// parent's children are its FirstChild plus (SonNum-1) hops along Next — NOT
+// the whole-table Next chain, which runs on into unrelated parents' children —
+// and a node's display name is resolved through the category's v6 array
+// (FirstSong is a file_index into v6, not a direct record index).
 func dumpTree(f *lib.File) {
 	var genre *lib.CategoryIndex
 	for i := range f.IndexZone.Categories {
@@ -168,35 +220,33 @@ func dumpTree(f *lib.File) {
 			genre = &f.IndexZone.Categories[i]
 		}
 	}
-	if genre == nil || len(genre.NodeTables) != 3 {
-		fmt.Fprintln(os.Stderr, "libdump: no GENRE category with 3 node table levels found")
+	if genre == nil || len(genre.NodeTables) != 3 || len(genre.SortArrays) == 0 {
+		fmt.Fprintln(os.Stderr, "libdump: no GENRE category with 3 node table levels and a v6 array found")
 		os.Exit(1)
 	}
 
 	genres, artists, albums := genre.NodeTables[0], genre.NodeTables[1], genre.NodeTables[2]
+	v6 := genre.SortArrays[0].Order // file_index -> record index
 
 	fmt.Printf("GENRE (%d):\n", len(genres.Entries))
 	for gi, g := range genres.Entries {
-		fmt.Printf("%s (%d)\n", nodeLabel(f, g, func(r lib.Record) string { return r.Genre.Value }, "genre", gi), g.Count)
-		walkSiblings(artists.Entries, int(g.FirstChild), func(ai int, a lib.NodeEntry) {
-			fmt.Printf("  %s (%d)\n", nodeLabel(f, a, func(r lib.Record) string { return r.Artist.Value }, "artist", ai), a.Count)
-			walkSiblings(albums.Entries, int(a.FirstChild), func(bi int, b lib.NodeEntry) {
-				fmt.Printf("    %s (%d songs)\n", nodeLabel(f, b, func(r lib.Record) string { return r.Album.Value }, "album", bi), b.Count)
+		fmt.Printf("%s (%d)\n", nodeLabel(f, v6, g, func(r lib.Record) string { return r.Genre.Value }, "genre", gi), g.Count)
+		walkChildren(artists.Entries, g, func(ai int, a lib.NodeEntry) {
+			fmt.Printf("  %s (%d)\n", nodeLabel(f, v6, a, func(r lib.Record) string { return r.Artist.Value }, "artist", ai), a.Count)
+			walkChildren(albums.Entries, a, func(bi int, b lib.NodeEntry) {
+				fmt.Printf("    %s (%d songs)\n", nodeLabel(f, v6, b, func(r lib.Record) string { return r.Album.Value }, "album", bi), b.Count)
 			})
 		})
 	}
 }
 
-// walkSiblings follows the Prev/Next doubly-linked sibling list (spec
-// §6.2) starting at the given node index, invoking fn for each node in
-// order. It stops after visiting len(entries) nodes as a defensive bound
-// against a malformed/cyclic chain.
-func walkSiblings(entries []lib.NodeEntry, start int, fn func(int, lib.NodeEntry)) {
-	if start < 0 || start >= len(entries) {
-		return
-	}
-	cur := start
-	for i := 0; i < len(entries); i++ {
+// walkChildren visits exactly parent.SonNum children, starting at
+// parent.FirstChild and following the Next sibling chain. Children are stored
+// contiguously in table order, so bounding by SonNum keeps the walk within
+// this one parent's children (spec §6.2, corrected 2026-07-12).
+func walkChildren(entries []lib.NodeEntry, parent lib.NodeEntry, fn func(int, lib.NodeEntry)) {
+	cur := int(parent.FirstChild)
+	for i := 0; i < int(parent.SonNum); i++ {
 		if cur < 0 || cur >= len(entries) {
 			return
 		}
@@ -209,14 +259,16 @@ func walkSiblings(entries []lib.NodeEntry, start int, fn func(int, lib.NodeEntry
 	}
 }
 
-// nodeLabel looks up a human label for a browse node using its FirstSong
-// record and the given field accessor (Genre/Artist/Album, matching the
-// node's kind), falling back to a bracketed index if the record is
-// unavailable.
-func nodeLabel(f *lib.File, n lib.NodeEntry, field func(lib.Record) string, kind string, nodeIndex int) string {
-	if int(n.FirstSong) < len(f.Records) {
-		if v := field(f.Records[n.FirstSong]); v != "" {
-			return v
+// nodeLabel looks up a human label for a browse node. FirstSong is a
+// file_index into the category's v6 array (spec §6.1); v6 maps it to a record
+// index, whose Genre/Artist/Album field (matching the node's kind) is the
+// label. Falls back to a bracketed index if anything is out of range.
+func nodeLabel(f *lib.File, v6 []uint16, n lib.NodeEntry, field func(lib.Record) string, kind string, nodeIndex int) string {
+	if int(n.FirstSong) < len(v6) {
+		if rec := int(v6[n.FirstSong]); rec < len(f.Records) {
+			if v := field(f.Records[rec]); v != "" {
+				return v
+			}
 		}
 	}
 	return fmt.Sprintf("[%s#%d]", kind, nodeIndex)

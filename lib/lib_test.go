@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 // corpusDir points at the real device capture used as ground truth for
-// every test in this file (see TASKS.md, LIB_FORMAT_SPEC.md).
-const corpusDir = "../testdata/device-2026-07-08"
+// every test in this file (see TASKS.md, LIB_FORMAT_SPEC.md). This is a
+// 1287-track library the card owner curated down to purchased/self-ripped
+// content only; an earlier, larger capture used during initial
+// reverse-engineering has been deleted (see LIB_FORMAT_SPEC.md §0).
+const corpusDir = "../testdata/device-2026-07-11"
 
 func readCorpus(t *testing.T, name string) []byte {
 	t.Helper()
@@ -34,10 +38,10 @@ func parseCorpus(t *testing.T, name string) *File {
 
 func TestT1_1_RecordCounts(t *testing.T) {
 	want := map[string]uint16{
-		"MUSIC.LIB":   1772,
-		"PICTURE.LIB": 168,
-		"EBOOK.LIB":   5,
-		"M3U.LIB":     4,
+		"MUSIC.LIB":   1287,
+		"PICTURE.LIB": 95,
+		"EBOOK.LIB":   0,
+		"M3U.LIB":     12,
 		"VIDEO.LIB":   0,
 		"AUDIBLE.LIB": 0,
 		"USERPL1.PL":  0,
@@ -74,8 +78,8 @@ func TestT1_1_ParsesAllCorpusFilesWithoutError(t *testing.T) {
 }
 
 func TestT1_1_OnlyLiveSlotsAreRecords(t *testing.T) {
-	// MUSIC.LIB has 5998 total slots but only 1772 are live; the parser
-	// must not go hunting for FF FE prefixes past RecordCount.
+	// MUSIC.LIB has 5998 total slots but only RecordCount are live; the
+	// parser must not go hunting for FF FE prefixes past RecordCount.
 	f := parseCorpus(t, "MUSIC.LIB")
 	if len(f.Records) != int(f.Header.RecordCount) {
 		t.Fatalf("len(Records) = %d, want %d (RecordCount)", len(f.Records), f.Header.RecordCount)
@@ -84,9 +88,9 @@ func TestT1_1_OnlyLiveSlotsAreRecords(t *testing.T) {
 
 // --- T1.2: text field decoder ------------------------------------------------
 
-func TestT1_2_MusicRecord3Text(t *testing.T) {
+func TestT1_2_MusicRecord862Text(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
-	r := f.Records[3]
+	r := f.Records[862]
 	if got, want := r.Title.Value, "03 Candy Everybody Wants.m"; got != want {
 		t.Errorf("Title = %q, want %q", got, want)
 	}
@@ -105,27 +109,27 @@ func TestT1_2_TitleAlwaysUTF16(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
 	for i, r := range f.Records {
 		if r.Title.Encoding != EncodingUTF16 {
-			t.Fatalf("record %d: Title.Encoding = %v, want UTF-16 (spec: true for all 1772 records)", i, r.Title.Encoding)
+			t.Fatalf("record %d: Title.Encoding = %v, want UTF-16 (spec: true for every record in the corpus)", i, r.Title.Encoding)
 		}
 	}
 }
 
 // --- T1.3: record + trailer decoder ------------------------------------------
 
-func TestT1_3_MusicRecord3Trailer(t *testing.T) {
+func TestT1_3_MusicRecord862Trailer(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
-	tr := f.Records[3].Trailer
-	if tr.DirCluster != 7 {
-		t.Errorf("DirCluster = %d, want 7", tr.DirCluster)
+	tr := f.Records[862].Trailer
+	if tr.DirCluster != 64335 {
+		t.Errorf("DirCluster = %d, want 64335", tr.DirCluster)
 	}
-	if tr.DirentOffset != 0 {
-		t.Errorf("DirentOffset = %d, want 0", tr.DirentOffset)
+	if tr.DirentOffset != 448 {
+		t.Errorf("DirentOffset = %d, want 448", tr.DirentOffset)
 	}
-	if tr.Prev != 2 {
-		t.Errorf("Prev = %d, want 2", tr.Prev)
+	if tr.Prev != 861 {
+		t.Errorf("Prev = %d, want 861", tr.Prev)
 	}
-	if tr.Next != 4 {
-		t.Errorf("Next = %d, want 4", tr.Next)
+	if tr.Next != 863 {
+		t.Errorf("Next = %d, want 863", tr.Next)
 	}
 }
 
@@ -180,15 +184,15 @@ func TestT1_3_FormatTagTally(t *testing.T) {
 	for _, r := range f.Records {
 		tally[r.FormatTag]++
 	}
-	want := map[string]int{"MP3": 1611, "M4A": 125, "FLA": 36}
+	want := map[string]int{"MP3": 1047, "M4A": 78, "FLA": 162}
 	for tag, count := range want {
 		if tally[tag] != count {
 			t.Errorf("tally[%q] = %d, want %d", tag, tally[tag], count)
 		}
 	}
 	total := tally["MP3"] + tally["M4A"] + tally["FLA"]
-	if total != 1772 {
-		t.Errorf("MP3+M4A+FLA = %d, want 1772", total)
+	if total != 1287 {
+		t.Errorf("MP3+M4A+FLA = %d, want 1287", total)
 	}
 }
 
@@ -198,8 +202,8 @@ func TestT1_4_IndexZoneStartPage(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
 	n := int(f.Header.RecordCount)
 	startPage := (512 + 256*n + 511) / 512
-	if startPage != 887 {
-		t.Fatalf("computed index zone start page = %d, want 887", startPage)
+	if startPage != 645 {
+		t.Fatalf("computed index zone start page = %d, want 645", startPage)
 	}
 	var allsong *Category
 	for i := range f.Categories {
@@ -216,21 +220,18 @@ func TestT1_4_IndexZoneStartPage(t *testing.T) {
 }
 
 // TestT1_4_SortArrays checks what is actually verifiable about MUSIC.LIB's
-// sort arrays against the real corpus. TASKS.md's T1.4 acceptance text
-// claims "14 sort arrays [...] each an exact permutation of 0..1771"; that
-// does not match the corpus. What's actually there (verified directly
+// sort arrays against the real corpus. What's there (verified directly
 // against the category table's SortPages pointers and file contents):
 //
-//   - 11 sort arrays total, all u16[1772] (2 for ALLSONG, 3 each for
+//   - 11 sort arrays total, all u16[record_count] (2 for ALLSONG, 3 each for
 //     ALBUM/ARTIST/GENRE — see decodeIndexZone's doc comment).
 //   - The first two arrays in every category (SortPages[0], SortPages[1])
-//     ARE exact permutations of 0..1771. That is 8 arrays, and it's the
-//     specific claim spec §6.1 makes ("pages 887 and 894 each decode to an
-//     exact permutation of 0..1771").
+//     ARE exact permutations of 0..record_count-1. That is 8 arrays, and
+//     it's the specific claim spec §6.1 makes.
 //   - The third array, present for ALBUM/ARTIST/GENRE (not ALLSONG), is
-//     NOT a permutation: e.g. ALBUM's (page 918) takes exactly 85 distinct
-//     values (the album count), each repeated as many times as that album
-//     has songs.
+//     NOT a permutation: e.g. ALBUM's takes exactly as many distinct
+//     values as the album count, each repeated as many times as that album
+//     has songs — this is the v8 record-to-node reverse map, see spec §6.1.
 func TestT1_4_SortArrays(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
 	n := int(f.Header.RecordCount)
@@ -280,9 +281,9 @@ func TestT1_4_SortArrays(t *testing.T) {
 func TestT1_4_NodeTableCounts(t *testing.T) {
 	f := parseCorpus(t, "MUSIC.LIB")
 	want := map[string][]int{
-		"ALBUM":  {85},
-		"ARTIST": {294, 405},
-		"GENRE":  {29, 418, 455},
+		"ALBUM":  {73},
+		"ARTIST": {254, 324},
+		"GENRE":  {22, 312, 336},
 	}
 	for _, ci := range f.IndexZone.Categories {
 		w, ok := want[ci.Category]
@@ -452,6 +453,57 @@ func TestT1_5_DivergenceOnlyPermittedInTail(t *testing.T) {
 	if !bytes.Equal(f.Tail, orig[recordTableEnd:]) {
 		t.Fatalf("File.Tail does not match orig[%#x:] verbatim", recordTableEnd)
 	}
+}
+
+// TestT1_5_ByteExactRoundTripAllCorpora is the generalized form of
+// TestT1_5_ByteExactRoundTrip: rather than pinning to one hardcoded
+// directory, it discovers every testdata/device-* directory present and
+// round-trips every .LIB/.PL file found in each. This is what actually
+// answers "does the format understanding generalize, or did we just memorize
+// one file" — see TASKS.md T3.0's concern about single-sample validation.
+// It will pick up any further captures automatically.
+func TestT1_5_ByteExactRoundTripAllCorpora(t *testing.T) {
+	entries, err := os.ReadDir("../testdata")
+	if err != nil {
+		t.Fatalf("reading testdata: %v", err)
+	}
+	found := 0
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "device-") {
+			continue
+		}
+		dir := filepath.Join("../testdata", e.Name())
+		files, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("reading %s: %v", dir, err)
+		}
+		for _, f := range files {
+			ext := strings.ToUpper(filepath.Ext(f.Name()))
+			if ext != ".LIB" && ext != ".PL" {
+				continue // skip MUSICBMK.BMK and similar: different, undocumented format
+			}
+			found++
+			path := filepath.Join(dir, f.Name())
+			t.Run(filepath.Join(e.Name(), f.Name()), func(t *testing.T) {
+				orig, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("reading %s: %v", path, err)
+				}
+				parsed, err := Parse(orig)
+				if err != nil {
+					t.Fatalf("Parse: %v", err)
+				}
+				out := parsed.Serialize()
+				if !bytes.Equal(out, orig) {
+					t.Fatalf("%s: round-trip mismatch (recordCount=%d, %d bytes)", path, parsed.Header.RecordCount, len(orig))
+				}
+			})
+		}
+	}
+	if found == 0 {
+		t.Fatal("no testdata/device-* corpora found")
+	}
+	t.Logf("round-tripped %d files across all discovered device-* corpora", found)
 }
 
 func TestMain(m *testing.M) {

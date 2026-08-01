@@ -1,0 +1,15 @@
+# testdata/device-2026-07-11 (pruned library, purchased/self-ripped only, 1287 tracks)
+#
+# An earlier capture, testdata/device-2026-07-08 (1772 tracks, unpruned), was used during initial
+# reverse-engineering but has been deleted — see LIB_FORMAT_SPEC.md §0 — because it contained tracks
+# of unverifiable provenance. This is now the sole published corpus.
+6588a9f1e5ba418f2edad72e9b3ba5bd  device-2026-07-11/AUDIBLE.LIB
+82ce3fab7d10f4a305f56738dd43f144  device-2026-07-11/EBOOK.LIB
+501e93c6927cd00cba71c2293bffb0c8  device-2026-07-11/M3U.LIB
+0bd7374f6ffffb06ece267784bd6e573  device-2026-07-11/MUSICBMK.BMK
+c74451ec697acf86f05ed78cc0310481  device-2026-07-11/MUSIC.LIB
+b2386f471a92ac5b9f1179230a149498  device-2026-07-11/PICTURE.LIB
+ff4039b83501b6f51ffc631a196b105c  device-2026-07-11/USERPL1.PL
+5e441fdcde7007e00f073e22acfd885d  device-2026-07-11/USERPL2.PL
+8529723479f8c71d23a7e9b3068e17c9  device-2026-07-11/USERPL3.PL
+add72dd0ab505bb07b08835e9632e90c  device-2026-07-11/VIDEO.LIB

@@ -20,16 +20,27 @@ type SortArray struct {
 
 // NodeEntry is one 16-byte index-zone node (spec §6.2): a genre, artist or
 // album browse node, plus doubly-linked sibling pointers.
+//
+// Field names and offsets are taken from the vendor SDK's own DWARF debug
+// info (typedef plist_tree_t in the Actions US212A/ATJ2127 objects), which
+// corrects two mislabels in LIB_FORMAT_SPEC.md §6.2: the u16 at +2 is
+// SonNum (child-node count), not the parent index; and the u16 at +0xA is
+// Parent (the real parent-table index), not a constant 0xFFFF "reserved"
+// field. Reading those two the spec's way is exactly what made §6.2/T1.6
+// tree traversal walk into unrelated nodes — validated against the corpus:
+// every level-1 album node's Parent correctly indexes its level-2 artist
+// node, and a parent's children are FirstChild + (SonNum-1) hops along the
+// Next sibling chain.
 type NodeEntry struct {
-	Tag        uint8  // always 0x01
-	Level      uint8  // 3 = genre, 2 = artist, 1 = album
-	Parent     uint16 // parent node index, 0xFFFF at top level
-	Count      uint16 // number of children (or songs, at level 1)
-	FirstSong  uint16 // index into the record table
-	FirstChild uint16 // index into the next level's table
-	Reserved   uint16 // always 0xFFFF
-	Prev       uint16 // prev sibling, 0xFFFF at head
-	Next       uint16 // next sibling
+	Tag        uint8  // flag, always 0x01                              [+0]
+	Level      uint8  // 3 = genre, 2 = artist, 1 = album               [+1]
+	SonNum     uint16 // number of child nodes; 0 at album (leaf) level [+2]
+	Count      uint16 // file_total: songs under this node              [+4]
+	FirstSong  uint16 // file_index: index into this category's v6 array[+6]
+	FirstChild uint16 // son_offset: first child in next-level table    [+8]
+	Parent     uint16 // parent index in parent-level table; 0xFFFF top [+10]
+	Prev       uint16 // prev sibling, 0xFFFF at head                   [+12]
+	Next       uint16 // next sibling                                   [+14]
 }
 
 // NodeTable is one browse-hierarchy level's node table (spec §6.2).
@@ -60,6 +71,20 @@ type IndexZone struct {
 	Categories []CategoryIndex
 }
 
+func (n NodeEntry) encode() []byte {
+	b := make([]byte, NodeEntrySize)
+	b[0] = n.Tag
+	b[1] = n.Level
+	binary.LittleEndian.PutUint16(b[2:], n.SonNum)
+	binary.LittleEndian.PutUint16(b[4:], n.Count)
+	binary.LittleEndian.PutUint16(b[6:], n.FirstSong)
+	binary.LittleEndian.PutUint16(b[8:], n.FirstChild)
+	binary.LittleEndian.PutUint16(b[10:], n.Parent)
+	binary.LittleEndian.PutUint16(b[12:], n.Prev)
+	binary.LittleEndian.PutUint16(b[14:], n.Next)
+	return b
+}
+
 func decodeSortArray(data []byte, page uint16, length int) SortArray {
 	off := int(page) * PageSize
 	order := make([]uint16, length)
@@ -77,11 +102,11 @@ func decodeNodeTable(data []byte, page uint16, count int) NodeTable {
 		entries[i] = NodeEntry{
 			Tag:        b[0],
 			Level:      b[1],
-			Parent:     binary.LittleEndian.Uint16(b[2:]),
+			SonNum:     binary.LittleEndian.Uint16(b[2:]),
 			Count:      binary.LittleEndian.Uint16(b[4:]),
 			FirstSong:  binary.LittleEndian.Uint16(b[6:]),
 			FirstChild: binary.LittleEndian.Uint16(b[8:]),
-			Reserved:   binary.LittleEndian.Uint16(b[10:]),
+			Parent:     binary.LittleEndian.Uint16(b[10:]),
 			Prev:       binary.LittleEndian.Uint16(b[12:]),
 			Next:       binary.LittleEndian.Uint16(b[14:]),
 		}

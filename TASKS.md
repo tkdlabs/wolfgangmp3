@@ -4,8 +4,11 @@ Target: a Go library + CLI that writes **content and index files together**, so 
 needs to reindex. See `LIB_FORMAT_SPEC.md` (v2) for the format.
 
 Every task below states a **hard acceptance criterion**. Most are byte-diff assertions against
-`testdata/device-2026-07-08/`, which is real device output — meaning a task is objectively done
-or not, and can be handed to a weaker model without judgement calls.
+`testdata/device-2026-07-11/`, which is real device output — meaning a task is objectively done
+or not, and can be handed to a weaker model without judgement calls. (An earlier, larger capture,
+`device-2026-07-08`, was used during initial reverse-engineering but has since been deleted — see
+`LIB_FORMAT_SPEC.md` §0 — after the card owner curated the library down to purchased/self-ripped
+content only. Every acceptance criterion below has been re-derived against the published corpus.)
 
 **Read `LIB_FORMAT_SPEC.md` §2 before touching anything.** Two facts drive the whole design:
 the firmware trusts an existing LIB file, and records address audio by FAT32 dirent coordinates.
@@ -34,16 +37,19 @@ ever allocated on the card is 131,216, against a true capacity of 476,848 cluste
 missing tail. Full detail and the corrected `ClusterCount` (476,848, not the BPB's 479,744) are in
 `testdata/card-geometry.txt` and spec §0 (card capacity note). T4.1 must use the corrected count.
 
-### T0.2 — Baseline corpus checksums
-`md5sum` every file in `testdata/device-2026-07-08/` into `testdata/SHA.txt`.
+### T0.2 — Baseline corpus checksums ✅ done
+`md5sum` every file in `testdata/device-2026-07-11/` into `testdata/SHA.txt`.
 
 **Accept:** file exists, 10 entries.
 
+*Status: done. Originally also covered `testdata/device-2026-07-08` (the first capture, since
+deleted — see §0 above); `USERPL1-3.PL` and `MUSICBMK.BMK` had identical checksums across both
+captures at the time, expected since those are untouched by a music-library prune.*
+
 ### T0.3 — Document the existing corruption
-The card has five root directory entries that `ls` cannot stat (`tracked_by_h33t_com.BMK`,
-`Info.BMK`, `Extreme - Pornograffit.BMK`, `Torrent downloaded fro.BMK`, `Torrent_downloaded_fro.BMK`).
-Run `fsck.exfat -n` (**`-n` = no writes**; the filesystem is exFAT, *not* vfat) against `card.img`,
-never the device. Capture the output.
+The card has five root directory entries with corrupted, unreadable filenames (`ls` fails to stat
+them, short names garbled). Run `fsck.exfat -n` (**`-n` = no writes**; the filesystem is exFAT, *not*
+vfat) against `card.img`, never the device. Capture the output.
 
 **Accept:** `testdata/fsck-report.txt` exists. Do **not** repair anything — a repair would rewrite
 directory entries and invalidate every record in `MUSIC.LIB` (spec §2.2). See T3.5, where the repair
@@ -60,7 +66,7 @@ against the corpus. Suitable for parallel/offloaded work.
 Package `lib`. Parse header (§3.1), category table (§3.2 — **fixed 17-slot positional table**, empty
 slots can sit between populated ones, do not stop at the first zero name), 256-byte slot addressing (§3.4).
 
-**Accept:** parses all 10 corpus files without error. `RecordCount` == 1772/168/5/4/0/0/0/0/0 for
+**Accept:** parses all 10 corpus files without error. `RecordCount` == 1287/95/0/12/0/0/0/0/0 for
 MUSIC/PICTURE/EBOOK/M3U/VIDEO/AUDIBLE/USERPL1/2/3. Bytes `0x1FE..0x1FF` == `55 AA` in all 10.
 Only slots `< RecordCount` are treated as records (spec §3.4 — do not sniff for `FF FE`).
 
@@ -71,12 +77,12 @@ Caught a real bug in this spec: `AUDIBLE.LIB` has `BOOK` at slot 0, an empty slo
 ### T1.2 — Text field decoder ✅ done
 Implement §4. Expose both the decoded `string` and the raw bytes, plus which encoding was used.
 
-**Accept:** MUSIC.LIB record 3 decodes to Title `03 Candy Everybody Wants.m`, Artist `10,000 Maniacs`,
-Album `MTV Unplugged [Live]`, Genre `Miscellaneous`. Title is UTF-16 in all 1772 records.
+**Accept:** MUSIC.LIB record 862 decodes to Title `03 Candy Everybody Wants.m`, Artist `10,000 Maniacs`,
+Album `MTV Unplugged [Live]`, Genre `Miscellaneous`. Title is UTF-16 in all 1287 records.
 
 *Status: implemented in `lib/text.go`. Keep raw bytes even for decoded fields — the corpus has
-genuine non-zero garbage past the NUL terminator inside padding (found in record 3's Genre field), so
-re-encoding cleanly from the decoded string alone would not round-trip.*
+genuine non-zero garbage past the NUL terminator inside padding, so re-encoding cleanly from the
+decoded string alone would not round-trip.*
 
 ### T1.3 — Record + trailer decoder ✅ done
 Implement §5. Name the known fields (`TrackNumber`, `DirCluster`, `DirentOffset`, `Prev`, `Next`);
@@ -84,11 +90,11 @@ keep the unknowns as explicitly-named raw fields (`Unknown98`, `Unknown A8`, …
 semantics for them.**
 
 **Accept:**
-- Record 3: `DirCluster == 7`, `DirentOffset == 0`, `Prev == 2`, `Next == 4`.
-- Walking `Next` from record 0 visits all 1772 records exactly once and terminates at `Next == 1772`.
+- Record 862: `DirCluster == 64335`, `DirentOffset == 448`, `Prev == 861`, `Next == 863`.
+- Walking `Next` from record 0 visits all 1287 records exactly once and terminates at `Next == 1287`.
 - Record 0 has `Prev == 0xFFFF`.
-- All 1772 `DirentOffset` values are multiples of 32.
-- Format tags tally to exactly 1611 MP3 + 125 M4A + 36 FLA.
+- All 1287 `DirentOffset` values are multiples of 32.
+- Format tags tally to exactly 1047 MP3 + 78 M4A + 162 FLA.
 
 *Status: implemented in `lib/record.go`.*
 
@@ -96,15 +102,15 @@ semantics for them.**
 Implement §6: song arrays (`v6`/`v7` permutations, `v8` reverse-lookup maps) and 16-byte node tables.
 
 **Accept:**
-- Index zone start page computed as `ceil((512 + 256*count)/512)` equals the `ALLSONG` `v6` value (887).
+- Index zone start page computed as `ceil((512 + 256*count)/512)` equals the `ALLSONG` `v6` value (645).
 - MUSIC.LIB has **11** populated song-array pointers (2 for ALLSONG, 3 each for ALBUM/ARTIST/GENRE),
   not 14 — corrected after implementation; see spec §6.1 errata. **8** of the 11 (`v6`/`v7` per
-  category) are exact permutations of `0..1771`; the 3 `v8` pointers (ALBUM/ARTIST/GENRE only) are
+  category) are exact permutations of `0..1286`; the 3 `v8` pointers (ALBUM/ARTIST/GENRE only) are
   reverse-lookup maps, not permutations — bounded by that category's level-1 node count, every slot
   filled, no `0xFFFF`.
-- Node tables decode at the counts in §6.2 (85 / 294 / 405 / 29 / 418 / 455).
+- Node tables decode at the counts in §6.2 (73 / 254 / 324 / 22 / 312 / 336).
 - For every node, the sibling `prev`/`next` chain is acyclic and covers the table exactly once.
-- `sum(count)` over level-1 (album) nodes == 1772.
+- `sum(count)` over level-1 (album) nodes == 1287.
 
 *Status: implemented in `lib/index.go`, verified against the corpus by `lib_test.go`.*
 
@@ -117,12 +123,54 @@ variants).
 **Accept:** a table in `docs/sort-keys.md` naming the key for each array, or explicitly reporting
 "unmatched" for any that resist. This is a research task — a negative result is a valid result.
 
-*Status: done, see `docs/sort-keys.md`. `v6` is confirmed structural (the flat array node tables'
-`first_song`/`count` index into) but its actual sort key is unresolved — group order loosely tracks
-case-insensitive name order (~95%) but not exactly, and within-group order matches no decodable field,
-plausibly exFAT timestamps (needs T0.1's raw image, out of scope for this task). `v7` has no
-identified purpose at all in any category. `v8` was reclassified as a reverse-lookup map, not a sort
-array — folded into T1.4's scope instead.*
+*Status: done, see `docs/sort-keys.md` — re-derived 2026-07-11 against the current (sole) corpus.
+`v6` is confirmed structural (the flat array node tables' `first_song`/`count` index into). Its sort
+key is **partially** resolved: within a group, where every member has a real track number (M4A only,
+78 of 1287 records — MP3/FLAC never populate this field), `ALBUM.v6`/`ARTIST.v6` order is exactly
+ascending track number, confirmed 4/4 on fully-covered groups; a two-disc M4A album shows `ALLSONG.v6`
+diverging from this (it doesn't interleave discs by track the way `ALBUM`/`ARTIST.v6` do). For the
+general case (no full track-number coverage — most of the library), group order loosely tracks
+case-insensitive, article-stripped name order (73.9–95.6% depending on category, not exact) but
+within-group order still matches no decodable field, plausibly exFAT timestamps (needs T0.1's raw
+image, re-captured against the current library, out of scope for this task). `v7` has no identified
+purpose at all in any category, including against track number. `v8` was reclassified as a
+reverse-lookup map, not a sort array — folded into T1.4's scope instead.*
+
+### T1.4c — Narrow the ALBUM/ARTIST bucketing hash (spec §6.1) — new, real bug found on-device
+Offline analysis, no device. 2026-07-12: a live bug report (an artist showing ~7x too many albums;
+one real album entirely missing from the root browse list) traced directly to `v8` bucket collisions
+between albums/artists sharing a long common name prefix — see spec §6.1 for the full writeup and a
+concrete 10-album collision example. The mechanism is narrowed but not nailed down: observed
+common-prefix lengths at collision range from 4 to 18 characters, so it isn't literally "hash on the
+first N characters" for one fixed N.
+
+Candidates worth testing against every colliding bucket found so far (cross-reference `ALBUM.v8`/
+`ARTIST.v8` groupings, same method used to find the bug): a checksum/hash computed over a *fixed
+number of bytes* (not characters — UTF-16 vs Latin-1 encoding could explain some of the length
+variance), a hash over the field as physically truncated in storage (§4.1) rather than the real tag,
+or a hash with a deliberately small output space (explains many-way collisions like the 10-album case
+better than a simple prefix truncation would, which would need all 10 to coincidentally share a long
+prefix rather than just enough of one to collide in a small hash space).
+
+**Accept:** either a concrete formula that reproduces every observed collision (and correctly predicts
+non-collisions) in `docs/bucketing-hash.md`, or a documented negative result narrowing the candidate
+space further than "some function of a short prefix," same standard as T1.4b.
+
+**Lead, not yet exploited:** [`Suber/PD196_ATJ2127`](https://github.com/Suber/PD196_ATJ2127/tree/maint)
+is a real, genuine Actions Semiconductor SDK leak for the "US212A" platform (ATJ2127 chip,
+copyright-dated 2011-2012 in the source headers) — confirmed authentic, not just a plausible name
+match. `case/ap/ap_music/music_listmenu_albumlist.c` is the actual vendor UI code for the album
+browse list this bug lives in, and it calls a function named `fsel_browser_get_albums()` — almost
+certainly where the real bucketing/hashing logic lives. **That function's implementation is not
+present as readable source in this repo** — it's compiled into closed binary libraries
+(`psp_rel/lib/*.a`, real unstripped MIPS object files, not production firmware). Disassembling those
+`.a`/`.o` files (a much more tractable target than a black-box firmware dump, since they're individual
+compiled objects likely with symbol tables intact, not stripped/obfuscated) is the concrete next step
+if this task stalls on pure black-box analysis — not attempted yet, real jump in effort from anything
+else in this phase, needs a MIPS-aware disassembler (e.g. `objdump -d` with a MIPS target, or Ghidra).
+This chip generation/platform also isn't necessarily identical to whatever's in the actual device
+(see T3.9's finding that the device's own descriptor is stale/misleading) — treat this repo as a
+strong architectural reference for the right *family* of chip, not a guaranteed exact match.
 
 ### T1.5 — Byte-exact re-serializer ✅ done ← **the correctness gate**
 `Parse(bytes) → Serialize() → bytes`, reproducing the original exactly for every known region.
@@ -137,13 +185,32 @@ covered by this spec at all — correctly out of scope, not a failure. This is t
 both real bugs above (the 8-byte name field and the fixed-slot category table) — round-tripping
 against real data found what static inspection missed.*
 
-### T1.6 — `libdump` CLI ✅ done
+*Update 2026-07-11: extended to a generic test (`TestT1_5_ByteExactRoundTripAllCorpora`, `lib_test.go`)
+that discovers every `testdata/device-*` directory and round-trips every `.LIB`/`.PL` file in each,
+rather than pinning to one hardcoded corpus. Briefly, a second real corpus existed alongside the
+first — `testdata/device-2026-07-11`, the same device after the card owner pruned the library to
+purchased/self-ripped content only (1772 → 1287 records) — and **all 18 files across both corpora
+round-tripped byte-exact**, genuinely independent evidence against the "we just memorized one file"
+risk. The first corpus (`device-2026-07-08`) has since been deleted (§0), so the published corpus is
+now just the second one, but the generic test still applies to whatever's present — currently
+**9 files, all round-trip byte-exact**. Neither corpus differs in card/geometry, so this still
+doesn't replace T3.0's different-geometry check.*
+
+### T1.6 — `libdump` CLI ⚠️ `--tree` known-broken pending T1.4c
 Human-readable and JSON output. Tree view for the GENRE→ARTIST→ALBUM hierarchy.
 
-**Accept:** `libdump --json MUSIC.LIB` emits 1772 records; `libdump --tree MUSIC.LIB` prints 29
+**Accept:** `libdump --json MUSIC.LIB` emits 1287 records; `libdump --tree MUSIC.LIB` prints 22
 genres at the root.
 
-*Status: implemented at `cmd/libdump/main.go`.*
+*Status: `--json` implemented and correct. `--tree` (`cmd/libdump/main.go`'s `dumpTree`/`walkSiblings`)
+walks `first_child` + the sibling `.Next` chain to enumerate a parent's children, bounded defensively
+by the whole table size rather than the parent's own `.Count` — this is exactly the traversal spec
+§6.2 downgraded 2026-07-12 after direct testing showed it does not reliably stay within one parent's
+children (it walks into unrelated artists/albums entirely). `--tree` output should be treated as
+unreliable until this is fixed. The reliable alternative — already used to find the bug in the first
+place — is grouping by `v8` (or a node's own `first_song`/`count` into `v6`, separately confirmed
+solid), not `first_child`/sibling traversal. Fixing `dumpTree` to build the tree this way instead is
+follow-up work, not yet done.*
 
 ---
 
@@ -197,9 +264,11 @@ T3.1 is already answered — the firmware regenerates a LIB only when it is abse
 ### Safe on the primary card (backed by T0.1's image + the `testdata/` copies)
 
 For all of T3.2–T3.4 below: work from a **copy** of the relevant LIB file, write the modified copy to
-the card, observe, then copy the untouched original from `testdata/device-2026-07-08/` back over it
-before moving to the next experiment. Never edit the file in place on the card. Never touch anything
-under `Music/`.
+the card, observe, then copy the untouched original from `testdata/device-2026-07-11/` back over it
+(the current corpus — this **must** match whatever's actually on the card right now, since the audio
+files themselves were pruned to match; restoring an older capture like the original 07-08 one, even if
+it still existed, would create records pointing at files that no longer exist) before moving to the
+next experiment. Never edit the file in place on the card. Never touch anything under `Music/`.
 
 #### T3.2 — Checksum hunt (open question, spec §7)
 Three separate trials, each starting from a fresh copy of `MUSIC.LIB`: flip one byte in
@@ -209,13 +278,26 @@ Write, power-cycle, observe, restore the original before the next trial.
 **Accept:** `docs/validation.md` states whether the firmware validates anything. Specifically:
 does a wrong `record_count` get corrected, ignored, or trusted?
 
-#### T3.3 — The `0x20000` backup (spec §3.5)
-`PICTURE.LIB` has 168 records, well under the ~510-record threshold where `MUSIC.LIB` overruns its
-own backup — so its `0x20000` copy is intact and this is safe to test directly. Corrupt only the
-header copy at `0x20000`, observe; restore; corrupt only the primary header, observe; restore.
+#### T3.3 — The `0x20000` backup (spec §3.5) — premise changed, needs rescoping
+Originally: `PICTURE.LIB` (well under the ~510-record threshold where `MUSIC.LIB` overruns its own
+backup) should have an intact `0x20000` copy, safe to corrupt and test directly.
 
-**Accept:** `docs/backup-copy.md` says whether the backup is read, and therefore whether a
->510-record `MUSIC.LIB` (yours already is, at 1772) is in a degraded state.
+**This premise no longer holds.** In the current corpus, `PICTURE.LIB` (95 records, comfortably under
+the threshold) has **no** `0x20000` duplicate at all — that region is high-entropy garbage, same
+signature as an unused slot, not a structured copy (verified directly, byte-for-byte, not inferred).
+The original finding (a byte-identical duplicate) came from the now-deleted first capture and simply
+didn't reproduce here — see spec §3.5's downgrade.
+
+Revised task: before corrupting anything, first determine **whether the backup is ever written at
+all**, and under what condition. Candidate variable to test: whether it depends on the reindex being
+triggered by a missing file (deleted `.LIB`, full rebuild) vs. some other path. Add a few pictures to
+the card, delete `PICTURE.LIB`, let it rebuild, and check `0x20000` immediately after — if a duplicate
+appears this time, the previous instance (07-11's capture) may have been produced by a different code
+path. Only once a backup can be reliably produced does the original corrupt-and-observe experiment
+make sense.
+
+**Accept:** `docs/backup-copy.md` states whether the `0x20000` duplicate can be reliably reproduced at
+all, and if so, under what triggering condition — before attempting to answer whether it's ever read.
 
 #### T3.4 — Capture a populated `USERPL1.PL`
 Create a playlist on-device with 3 known songs, through the normal UI — this is ordinary use, not
@@ -223,6 +305,20 @@ an experiment. Pull the file afterward.
 
 **Accept:** committed to `testdata/`, and T1.1 parses it. Confirms whether playlist records reference
 songs by record index or by exFAT coordinates — **this determines whether playlists survive a reindex.**
+
+#### T3.8 — Confirm the album-bucketing bug fix on real hardware (spec §6.1)
+Low-risk, high-value — this is the live bug the user actually hit, and you already know a concrete
+repro. Pick one album folder involved in a confirmed collision (`The E.N.D. (Energy Never Dies)` is a
+known one — merged into a 10-album bucket, see spec §6.1). Rename it to something that shares no long
+prefix with anything else in the library (e.g. drop the leading `The `). Delete `MUSIC.LIB`, let the
+device reindex, and check: does the album now appear as its own entry in the root "Browse by Album"
+list, and does the artist's album count drop back to the real number (3, for Black Eyed Peas)?
+
+**Accept:** `docs/bucketing-hash.md` (same file as T1.4c) records whether the rename fixes the display,
+which is itself strong evidence for or against the short-prefix-collision theory — if renaming away
+from the shared prefix fixes it, that's a live, on-device confirmation of the root cause, not just an
+inference from the LIB file. If it *doesn't* fix it, the collision isn't purely a naming issue and the
+theory needs revising.
 
 #### T3.5 — The hang hypothesis (spec §2.2) ← **highest value experiment**
 Do this in a **dedicated throwaway folder** (e.g. `/TESTHANG/`) with a handful of dummy audio files,
@@ -268,6 +364,68 @@ card with irreplaceable content on it.
 (no directory perturbation) reproduces a freeze, and if so, whether the corrected-size reformat
 procedure resolves it. A negative result (mismatch alone doesn't hang the device) is also valuable —
 it would mean T3.5's dirent-staleness theory is the more likely explanation for real-world reports.
+
+#### T3.9 — Firmware dump/identification — 🚫 closed, software-only path exhausted
+Explored 2026-07-12: whether the device's actual firmware could be extracted for analysis (would help
+resolve remaining LIB-format mysteries like the album-bucketing hash, §6.1/T1.4c).
+
+**What was found:** the device enumerates as genuine Actions Semiconductor USB silicon
+(`idVendor 0x10d6`, a real USB-IF-registered vendor ID) using `bInterfaceSubClass 5` (SFF-8070i),
+consistent with real embedded media-player firmware rather than a generic flash-drive controller. But
+its product descriptor string (`"D-Wave 2GB MP4 Player / AK1025 MP3/MP4 Player"`) does not describe
+this device — "AK1025" is not a real Actions Semiconductor multimedia-SoC part number (the only real
+hit for that string is an unrelated TVS diode), and independent research placed a device by that name
+in the late-2000s, 2–4 GB capacity class. exFAT and SDXC (needed for this device's 64 GB/exFAT card)
+didn't exist yet when a genuine period-correct AK1025-class part would have been designed, so the
+descriptor is provably describing different, older hardware — almost certainly a stale/copied
+reference descriptor reused by whoever built this device's mass-storage firmware, not a lie about the
+vendor itself. `iSerial` is also a literal alphabet-sequence placeholder (`CAcdefghijklm...`), further
+evidence the firmware's USB descriptors are cheaply/lazily configured, not necessarily fraudulent.
+
+Tried [`usbfw`](https://github.com/Hannibal-pl/usbfw), an open-source tool naming this exact VID:PID
+as a supported device. Standard SCSI `INQUIRY` succeeded cleanly (`Vendor: ACTIONS`,
+`Product: USB DISK FOB 2.0`). The Actions-specific `ACT_IDENTIFY` vendor probe — which every
+firmware-level command in the tool is gated behind, hardcoded to LUN 1, not configurable — failed
+consistently (`"Actions indentifier not match"`). Given the descriptor-vintage mismatch above, the
+likely explanation is a real chip-generation gap: `usbfw`'s known-device list and reference hardware
+target the same pre-SDXC Actions generation as the bogus "AK1025" label, while this device is almost
+certainly running a materially newer, SDXC/exFAT-capable Actions part (a real, confirmed-to-exist
+example of that later generation: `ATJ2167`, part of a ~2015 Actions Hi-Fi product line) — a chip the
+tool was never written against.
+
+Checked the manual (`WOLFANG_WMP01_Electronic User Manual.pdf`, on the card) for a documented
+software/button-hold firmware-update trigger of the kind some Actions tablets have. **None exists** —
+the only documented recovery mechanism is a physical reset pinhole (soft restart only, not a firmware
+mode), and the manual's firmware-update section is deliberately vague (*"our customer service will
+provide you with the firmware... click Update Firmware in the tool"*), implying the real device-side
+mode-switch trigger is a proprietary command sent silently by the vendor's own closed Windows tool.
+
+**Why closed rather than pursued further:** the only remaining lever in `usbfw` is `--entry`, the
+one command its own author flags `DANGEROUS`, requiring an arbitrary numeric parameter with no known
+correct value for this device — and there's now concrete evidence of a real protocol/generation
+mismatch, not just an untested one. Guessing a parameter for an explicitly-dangerous command against
+a tool already shown to be incompatible, on the only unit of this device with no confirmed recovery
+path, isn't a reasonable trade for what it might reveal.
+
+**What would actually resolve the remaining uncertainty:** physically opening the device and reading
+the real chip's part number directly off the PCB. Deliberately not attempted — a genuinely different
+risk category (irreversible disassembly, physical damage risk) from anything else in this project,
+and not something to fold into a "next command to try" without separately deciding to do it.
+
+**Accept:** this write-up. No file dump, no docs/*.md — the finding *is* that the software-only path
+terminates here. Revisit only if (a) physical chip identification happens separately and gives a real
+part number to search for, or (b) community reverse-engineering work for a specific later Actions
+generation turns up independently.
+
+**Update — (b) partially happened, 2026-07-12:** [`Suber/PD196_ATJ2127`](https://github.com/Suber/PD196_ATJ2127/tree/maint)
+is a real, confirmed-genuine Actions Semiconductor SDK leak (copyright-dated 2011-2012 in the source,
+"US212A" platform on the `ATJ2167`-adjacent `ATJ2127` chip family). It's a strong architectural
+reference — module structure matches this project's file types almost one-to-one (`ap_music` ↔
+`MUSIC.LIB`, `ap_upgrade`/`ap_udisk` ↔ the firmware-update path explored above) — but it is **not**
+this exact device's firmware, doesn't change the "closed" status here, and its own firmware-update
+logic is compiled into closed binary libraries rather than present as readable source (see the T1.4c
+note on this same repo for detail). Recorded here as the closest thing to (b) found so far, not as a
+reopening of this task.
 
 ### Genuinely needs a second, verified-genuine card
 
@@ -327,12 +485,25 @@ Deleted entries have the type byte's high bit cleared (`0x05`, `0x40`, `0x41`) �
 when computing offsets.** The offset the firmware records is a raw byte offset within the directory,
 so every entry slot counts, live or not. This is exactly the mechanism T3.5 tests.
 
-**Accept:** for all 1772 records in the corpus `MUSIC.LIB`, the `(DirCluster, DirentOffset)` pair
-resolves to a real file whose tags match the record. **All 1772, not 1771.**
+**Important — `card.img` is stale relative to the published corpus.** `card.img` was captured
+2026-07-08, before the library was pruned to its current 1287-track state; `testdata/device-2026-07-11`
+reflects the card *after* that prune. They will not agree with each other. **Before running this
+task's acceptance test, re-capture `card.img` against the card's current state** (repeat T0.1's `dd`),
+or this test will fail for reasons that have nothing to do with the exFAT walker being wrong.
 
-Cheap to validate — you already hold 1772 known-good answers. It also settles open question §10.2:
-extend the check to `0xAC`/`0xB0`/`0xB4`/`0xB8` and confirm the path-chain reading (expect
-`0xB0 == 5 == Music/`, and `0x9C == 0xB8` for exactly the 98 depth-2 files).
+**Accept:** for all 1287 records in the (re-captured) corpus `MUSIC.LIB`, the `(DirCluster,
+DirentOffset)` pair resolves to a real file whose tags match the record. **All 1287, not 1286.**
+
+Cheap to validate — you already hold 1287 known-good answers. It also settles open question §10.2:
+extend the check to `0xAC`/`0xB0`/`0xB4`/`0xB8` and confirm the path-chain reading — but note spec
+§5.2's confidence downgrade first. The original "artist folder, one level up" theory (`0xB0 == 5 ==
+Music/`, `0x9C == 0xB8` for depth-2 files) does not hold against the current corpus: `0xB0` is now 129
+(still `Music/`'s own coordinates, just a different cluster after the card's reallocations), there are
+**zero** depth-2 files anymore (the reorganized library is uniformly one level deeper, under
+`album/`/`compilation/`/`songs/`), and `0xB4`/`0xB8` collapse to only 3 distinct values across the
+whole library — including identical values for files under structurally different top-level folders.
+**This task is the way to resolve that puzzle for real**, by deriving true grandparent coordinates
+independently from the filesystem and comparing.
 
 **Generalisation check:** rerun against T3.0's spare-card corpus once it exists (currently blocked —
 no verified-genuine spare card). If T4.1 only passes on the 64 GB card, the formula is overfitted and
@@ -364,35 +535,40 @@ Also read track number → trailer `0x9A`.
 the record (after applying §4.1 truncation).
 
 *Status: implemented as package `tags/` (`tags/id3v2.go`, `mp4.go`, `flac.go`, `genre.go`), including
-an ID3v1(.1) fallback discovered necessary against real data (one 21-track album on the card has no
-ID3v2 header at all). 15 hand-verified corpus files across all 3 formats pass (fewer than the
-originally-specced 50, but each individually cross-checked against an independent `ffprobe` read, not
-just the LIB's own decode — judged sufficient given the finding below made raw tag-vs-LIB comparison
-mostly moot anyway). `go test ./...` passes; existing suites unaffected.*
+an ID3v1(.1) fallback discovered necessary against real data (the original corpus had a 21-track album
+with no ID3v2 header at all; that album is no longer part of the current, pruned library, so this path
+can't currently be re-demonstrated against real data, but the fallback code remains in place). 10
+hand-verified corpus files across all 3 formats pass, each individually cross-checked against an
+independent `ffprobe` read, not just the LIB's own decode. `go test ./...` passes; existing suites
+unaffected.*
 
 *Two findings from this task change T4.3's design — both independently verified with `ffprobe`, not
 just trusted from the tag reader's own output. See spec §5.0a/§5.0b for full detail and evidence:*
 
 - ***Title is the filename, not the tag's title field.*** `MUSIC.LIB` stores each file's filename
-  (truncated per §4.1), never the ID3v2/MP4/Vorbis title. Confirmed exactly on record 3: real
+  (truncated per §4.1), never the ID3v2/MP4/Vorbis title. Confirmed exactly on record 862: real
   `TIT2 = "Candy Everybody Wants"`, stored Title = the truncated filename
   `"03 Candy Everybody Wants.mp3"`. **T4.3 must build Title from the filename, never from tag data.**
-- ***ID3v2 `TRCK` is dropped entirely for MP3s.*** All 7 sampled MP3s with a real `TRCK` frame show
-  `TrackNumber = 0xFFFF` in their record. Only MP4 `trkn` atoms and legacy ID3v1(.1) track bytes
-  survive into the LIB. This exactly explains the "1626 of 1772 have no track number" figure in §5.2
-  (`1772 − 125 M4A − 21 ID3v1-only = 1626`). **T4.3 should not read `TRCK` for MP3 track numbers** —
-  match the firmware's own behavior unless a later experiment shows otherwise.
+- ***ID3v2 `TRCK` is dropped entirely for MP3s.*** All 5 sampled MP3s with a real `TRCK` frame show
+  `TrackNumber = 0xFFFF` in their record. Only MP4 `trkn` atoms survive into the LIB (78 of 78 M4A
+  records). This exactly explains the "1209 of 1287 have no track number" figure in §5.2
+  (`1287 − 78 M4A = 1209`). **T4.3 should not read `TRCK` for MP3 track numbers** — match the
+  firmware's own behavior unless a later experiment shows otherwise.
 
 ### T4.3 — Generator ← **the second correctness gate**
-Build records, node tables and sort arrays from a track list + `card.img`.
+Build records, node tables and sort arrays from a track list + `card.img`. **Re-capture `card.img`
+against the card's current state first** — see T4.1's staleness note; the existing image predates the
+library prune and will not match the published `MUSIC.LIB`.
 
 **Title comes from the filename (T4.2 finding, spec §5.0a), not from any tag field — do not read
-TIT2/©nam/TITLE for this.** Track number: use MP4 `trkn` and ID3v1(.1) legacy bytes; do not read
-ID3v2 `TRCK` for MP3s (§5.0b) unless a dedicated test overturns this.
+TIT2/©nam/TITLE for this.** Track number: use MP4 `trkn` only; do not read ID3v2 `TRCK` for MP3s
+(§5.0b) unless a dedicated test overturns this. (The ID3v1(.1) legacy-track path from the original
+corpus can't currently be re-verified — see T4.2 — but leave the reader capable of it in case it
+resurfaces.)
 
 **Accept:** regenerates the corpus `MUSIC.LIB` **byte for byte** across the header, category table,
-all 1772 records, and the entire index zone — from `card.img` alone. Same for `PICTURE.LIB` (168
-records) and `M3U.LIB` (4).
+all 1287 records, and the entire index zone — from `card.img` alone. Same for `PICTURE.LIB` (95
+records) and `M3U.LIB` (12).
 
 *If T4.3 passes, the format is solved and everything after is application code.*
 

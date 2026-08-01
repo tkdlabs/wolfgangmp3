@@ -19,20 +19,32 @@ const (
 	formatLen = 4
 	trailerOff = 0x98
 	trailerLen = 104 // 0x98..0x100
+
+	// dirLayerDepthOff is the byte offset, within UnknownBC (which starts at
+	// record offset 0xBC), of the u16 layer-depth field at record offset 0xF0
+	// (spec §5.2): the number of ancestor directories in the path chain.
+	dirLayerDepthOff = 0xF0 - 0xBC
 )
 
 // Trailer is the 104-byte trailer of a record (spec §5.2).
 //
-// Only TrackNumber, DirCluster, DirentOffset, Prev and Next have confirmed
-// (🟢) meanings. Unknown98 and UnknownA8 are near-constant fields with no
+// TrackNumber, DirCluster, DirentOffset, Prev and Next have confirmed (🟢)
+// meanings. Unknown98 and UnknownA8 are near-constant fields with no
 // established meaning (🔴); UnknownAA correlates loosely with format but is
-// unexplained (🔴); UnknownAC/UnknownB0/UnknownB4/UnknownB8 are believed to
-// be part of a "path chain" of (dirent_offset, cluster) pairs (🟡, spec
-// §5.2) but the exact pair ordering past UnknownB8 is not pinned down.
-// UnknownBC is the raw, unstructured remainder (0xBC..0xFF), which includes
-// the explicitly-garbage/uninitialized region 0xE8..0xFF (spec §5.2) — it
-// is kept as opaque bytes rather than subdivided, since the spec does not
-// commit to a field layout there ("per-directory constant, then zeros").
+// unexplained (🔴).
+//
+// UnknownAC onward is the `dir_layer_info` / pdir_layer_t of the vendor struct
+// (spec §5.2, §12) — a directory-layer path chain, now fully decoded (2026-07-14
+// against a fresh firmware capture): a top-down sequence of
+// (dirent_offset, first_cluster) pairs, one per directory from the content root
+// (`Music/`) down to the file's immediate parent, followed by a "leaf cursor"
+// pair (F + 32·audioOrd, 0) where F is the file's own DirentOffset and audioOrd
+// is its 1-based position among audio files in that directory. The chain
+// occupies 0xAC onward as u32 LE pairs: pair 0 at UnknownAC/UnknownB0, pair 1 at
+// UnknownB4/UnknownB8, the rest in UnknownBC. Build it with SetDirLayer. The
+// struct keeps the raw split fields so reading the corpus still round-trips
+// byte-exactly, including the firmware's occasional stale traversal residue in
+// the leaf cursor's cluster slot and the uninitialized 0xE8..0xFF tail.
 type Trailer struct {
 	Unknown98    uint16
 	TrackNumber  uint16
@@ -47,6 +59,45 @@ type Trailer struct {
 	UnknownB4    uint32
 	UnknownB8    uint32
 	UnknownBC    [68]byte
+}
+
+// SetDirLayer writes the full directory-layer structure (pdir_layer_t, spec
+// §5.2) from the path-chain pairs. pairs is the top-down chain from the content
+// root to the file's parent, then the leaf cursor pair (see the Trailer doc);
+// so the directory depth is len(pairs)-1. It sets three things, which is what a
+// hand-built record needs for the device to PLAY it rather than crash to the
+// menu (confirmed 2026-07-14: a zero depth field faults the firmware on select):
+//   - the (offset, cluster) pairs from 0xAC (pair 0 at UnknownAC/B0, pair 1 at
+//     UnknownB4/B8, the rest in UnknownBC);
+//   - UnknownAA (0xAA) = the depth bitmask ((1<<depth)-1)<<8;
+//   - the u16 depth at 0xF0.
+// The pair region holds far more than the observed max of 5 pairs (depth 4), so
+// pairs never reach the depth field; deeper input is clamped defensively.
+func (t *Trailer) SetDirLayer(pairs [][2]uint32) {
+	t.UnknownAC, t.UnknownB0 = 0, 0
+	t.UnknownB4, t.UnknownB8 = 0, 0
+	t.UnknownBC = [68]byte{}
+	for i, p := range pairs {
+		switch {
+		case i == 0:
+			t.UnknownAC, t.UnknownB0 = p[0], p[1]
+		case i == 1:
+			t.UnknownB4, t.UnknownB8 = p[0], p[1]
+		default:
+			off := (i - 2) * 8
+			if off+8 > dirLayerDepthOff { // never overwrite the depth field
+				break
+			}
+			binary.LittleEndian.PutUint32(t.UnknownBC[off:], p[0])
+			binary.LittleEndian.PutUint32(t.UnknownBC[off+4:], p[1])
+		}
+	}
+	depth := len(pairs) - 1
+	if depth < 0 {
+		depth = 0
+	}
+	t.UnknownAA = uint16(((1 << uint(depth)) - 1) << 8)
+	binary.LittleEndian.PutUint16(t.UnknownBC[dirLayerDepthOff:], uint16(depth))
 }
 
 func decodeTrailer(b []byte) Trailer {

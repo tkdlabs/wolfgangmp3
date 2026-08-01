@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -81,7 +80,7 @@ func readID3v2(r io.Reader) (Tags, error) {
 // theoretical: without it, Read would simply fail on those files. See
 // readID3v1's doc comment for the quirk this surfaced in the device's own
 // stored records.
-func readMP3(f *os.File) (Tags, error) {
+func readMP3(f io.ReadSeeker) (Tags, error) {
 	var probe [3]byte
 	if _, err := io.ReadFull(f, probe[:]); err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 		return Tags{}, fmt.Errorf("tags: probing MP3 header: %w", err)
@@ -113,7 +112,7 @@ func readMP3(f *os.File) (Tags, error) {
 // tag," not "replicate this device's undocumented fallback behavior" — a
 // caller building a from-scratch generator (T4.3) should decide explicitly
 // whether it wants filename-fallback semantics.
-func readID3v1(f *os.File) (Tags, error) {
+func readID3v1(f io.ReadSeeker) (Tags, error) {
 	var t Tags
 
 	size, err := f.Seek(0, io.SeekEnd)

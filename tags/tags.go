@@ -10,6 +10,7 @@ package tags
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -44,6 +45,44 @@ func Read(path string) (Tags, error) {
 		return readFLAC(f)
 	default:
 		return sniffAndRead(f)
+	}
+}
+
+// ReadFrom reads tags from an in-memory audio file. See ReadSeeker.
+func ReadFrom(data []byte, ext string) (Tags, error) {
+	return ReadSeeker(bytes.NewReader(data), ext)
+}
+
+// ReadSeeker reads tags from a seekable audio source, dispatching by ext (with
+// or without a leading dot, case-insensitive); if ext is empty it sniffs by
+// magic. This is the entry point the generator (T4.3) uses against a lazy
+// exFAT file view (exfat.FileReader): the parsers read from the front and stop
+// once they have the metadata (and readMP3 seeks to the last 128 bytes only for
+// the ID3v1 fallback), so the whole audio file is never read.
+func ReadSeeker(rs io.ReadSeeker, ext string) (Tags, error) {
+	switch strings.ToLower(strings.TrimPrefix(ext, ".")) {
+	case "mp3":
+		return readMP3(rs)
+	case "m4a", "mp4", "m4b":
+		return readMP4(rs)
+	case "flac":
+		return readFLAC(rs)
+	default:
+		var magic [12]byte
+		n, _ := io.ReadFull(rs, magic[:])
+		if _, err := rs.Seek(0, io.SeekStart); err != nil {
+			return Tags{}, err
+		}
+		switch {
+		case n >= 3 && string(magic[:3]) == "ID3":
+			return readMP3(rs)
+		case n >= 4 && string(magic[:4]) == "fLaC":
+			return readFLAC(rs)
+		case n >= 12 && string(magic[4:8]) == "ftyp":
+			return readMP4(rs)
+		default:
+			return Tags{}, fmt.Errorf("tags: unrecognized file format")
+		}
 	}
 }
 
