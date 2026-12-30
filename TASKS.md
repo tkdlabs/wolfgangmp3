@@ -223,7 +223,7 @@ Tests pass: 2,674 fields across 1,287 records are re-encoded; 64,971 bytes diffe
 re-encoded field ranges and 0 bytes elsewhere. Ineligible fields (already Latin-1, non-Latin-1 rune,
 or would truncate) remain byte-for-byte untouched.*
 
-### T2.2 — Truncation boundary test vectors (open question §10.4) — partially resolved for Title
+### T2.2 — Truncation boundary test vectors (spec §4.1.1) — partially resolved for Title
 **Update 2026-07-08:** a real on-device test (running T2.1's re-encoder against the live `MUSIC.LIB`
 and observing playback) already answered the storage-vs-display question **for Title**, by accident —
 see spec §4.1.1. A fully-stored 25-character title displayed only 24 characters, proving the device
@@ -491,8 +491,8 @@ or this test will fail for reasons that have nothing to do with the exFAT walker
 **Accept:** for all 1287 records in the (re-captured) corpus `MUSIC.LIB`, the `(DirCluster,
 DirentOffset)` pair resolves to a real file whose tags match the record. **All 1287, not 1286.**
 
-Cheap to validate — you already hold 1287 known-good answers. It also settles open question §10.2:
-extend the check to `0xAC`/`0xB0`/`0xB4`/`0xB8` and confirm the path-chain reading — but note spec
+Cheap to validate — you already hold 1287 known-good answers. It also confirms the path-chain
+reading (§5.2) — extend the check to `0xAC`/`0xB0`/`0xB4`/`0xB8` — but note spec
 §5.2's confidence downgrade first. The original "artist folder, one level up" theory (`0xB0 == 5 ==
 Music/`, `0x9C == 0xB8` for depth-2 files) does not hold against the current corpus: `0xB0` is now 129
 (still `Music/`'s own coordinates, just a different cluster after the card's reallocations), there are
