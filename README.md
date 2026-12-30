@@ -31,7 +31,8 @@ task lists, anything organized as a three-level tree.
 | Reader | Parse every `.LIB`/`.PL` file, byte-exact round-trip | ✅ done ([`lib/`](lib/)) |
 | (b) Encoding optimization | Re-encode UTF-16 fields to Latin-1 to roughly double the stored character budget | ✅ done |
 | Tag reader | ID3v2, MP4 atoms, Vorbis comments | ✅ done ([`tags/`](tags/)) |
-| (a) Full generator | Build a `.LIB` from a track list + raw exFAT read | 🚧 not started — see [`TASKS.md`](TASKS.md) |
+| (a) Full generator | Build `MUSIC.LIB` from a raw exFAT read + tags, with a clean collision-free browse index | ✅ done — [`gen/`](gen/), [`exfat/`](exfat/), [`cmd/wmp3gen`](cmd/wmp3gen), [`cmd/wolfgangmp3-sync-lib`](cmd/wolfgangmp3-sync-lib); in on-device use since July/August 2026 |
+| Reindex | Rebuild a `MUSIC.LIB` index zone with exact-string grouping, bypassing the firmware's album/artist collision bug | ✅ done — `lib.File.Reindex`, `libdump --reindex`; in on-device use since July/August 2026 |
 
 See [`TASKS.md`](TASKS.md) for the full, dependency-ordered task breakdown, including what's
 blocked on hardware (a verified-genuine spare SD card) versus what's runnable right now.
@@ -48,17 +49,32 @@ go run ./cmd/libdump --tree MUSIC.LIB       # GENRE → ARTIST → ALBUM browse 
 
 # Re-encode UTF-16 fields to Latin-1 where lossless (goal b)
 go run ./cmd/libdump --reencode out.LIB MUSIC.LIB
+
+# Rebuild the browse index with clean, collision-free grouping
+go run ./cmd/libdump --reindex out.LIB MUSIC.LIB
+
+# Generate MUSIC.LIB from a card's raw exFAT volume (read-only walk; never writes raw blocks)
+go run ./cmd/wmp3gen --image /dev/sda1 --root Music --out MUSIC.LIB
+
+# Post-sync wrapper called by sdsync: generate and atomically install MUSIC.LIB via the mount
+go run ./cmd/wolfgangmp3-sync-lib --device /dev/sda1 --mount /run/media/you/CARD --root Music
 ```
 
 ## Package layout
 
 - **`lib/`** — the container format: header, category table, records, index zone (sort arrays +
   browse-tree node tables). `Parse` → `Serialize` round-trips every known byte exactly; this is the
-  correctness gate the whole project depends on.
+  correctness gate the whole project depends on. Also contains `Reindex()` (clean index rebuild),
+  `ReencodeToLatin1()` (T2.1), and `NewMusicFile()`.
 - **`tags/`** — reads ID3v2 (mp3), MP4 atoms (m4a), and Vorbis comments (flac) directly from audio
-  files, for cross-checking against what the device actually stored and, eventually, for the
-  generator to build fresh records from.
-- **`cmd/libdump/`** — CLI built on `lib/`: JSON dump, browse-tree view, and the T2.1 re-encoder.
+  files, used by the generator to build fresh records (and cross-checked against device output).
+- **`exfat/`** — read-only exFAT volume walker yielding each file's raw `(DirCluster, DirentOffset)`
+  coordinates plus path info; never writes to the volume.
+- **`gen/`** — builds a complete, indexed `MUSIC.LIB` from a raw exFAT volume + tags.
+- **`cmd/libdump/`** — CLI built on `lib/`: JSON dump, browse-tree view, T2.1 re-encoder, and reindex.
+- **`cmd/wmp3gen/`** — generate `MUSIC.LIB` offline from an image or block device (read-only).
+- **`cmd/wolfgangmp3-sync-lib/`** — post-sync wrapper for sdsync: generate and atomically install
+  `MUSIC.LIB` through the card's mount point (never writes raw blocks).
 
 ## Test data
 
@@ -66,7 +82,7 @@ go run ./cmd/libdump --reencode out.LIB MUSIC.LIB
 device — the ground truth every test in this repo is verified against. It's a small library (1287
 tracks worth of metadata; no actual audio) curated to only purchased/self-ripped content.
 
-`testdata/card.img` (a full raw exFAT image of the SD card, needed for the eventual generator) is
+`testdata/card.img` (a full raw exFAT image of the SD card, used by the exFAT/generator tests) is
 intentionally not published — it's 58 GB and mostly irrelevant to the format itself. See
 [`TASKS.md`](TASKS.md) T0.1/T4.1 if you're extending this project and need to regenerate one.
 

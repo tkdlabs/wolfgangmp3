@@ -25,14 +25,12 @@ import (
 // the device's (unidentified — spec §10.3) sort key: groups are ordered
 // case-insensitively by name, and songs within a leaf keep record order.
 //
-// What is NOT yet certain and should be validated on hardware before trusting
-// on a primary card (see TASKS.md T4.5): v7's purpose is unidentified (spec
-// §6.1) — it is emitted equal to v6, a valid permutation, on the theory that
-// the browse path (which only ever indexes through v6) ignores it; and the
-// device has only been confirmed to accept hand-edited *records*, not a
-// hand-built *index zone* (spec §4.1.1). Reindex preserves the file's total
-// length, writing the fresh index zone at the same page the device would and
-// zero-filling the remaining capacity.
+// v7 is the inverse permutation of v6 (spec §6.1): the device resolves a
+// node's songs as v6[v7[file_index]+i]. The rebuilt index zone and the full
+// generate/install workflow have been running on hardware since July/August
+// 2026 with zero issues (TASKS.md T4.3/T4.5). Reindex preserves the file's
+// total length, writing the fresh index zone at the same page the device would
+// and zero-filling the remaining capacity.
 func (f *File) Reindex() error {
 	rc := len(f.Records)
 	if rc == 0 {

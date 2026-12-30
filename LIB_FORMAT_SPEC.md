@@ -404,7 +404,7 @@ Step 3 needs a real exFAT reader: boot sector / BPB, the Allocation Bitmap, `NoF
 8. 🟡 **`PICTURE.LIB` also indexes files inside `Music/`** (94 of its 95 entries are album art). Whether the device cares about their location is untested.
 9. 🔴 **Does the firmware accept a FAT32 card at all?** The reference card is exFAT. If FAT32 is also supported, the trailer's location semantics almost certainly differ (FAT32 dirents are 8.3 + LFN chains, not exFAT entry sets), and a generator would need two backends. Cheap to test on a spare card: format FAT32, add three tracks, delete `MUSIC.LIB`, see whether it rebuilds. See **T3.6**.
 10. 🔴 **exFAT cluster size on the reference card is unknown** — it needs the BPB from `card.img` (**T0.1**). It affects nothing in the LIB format itself, but T4.1's directory walker must handle whatever it is, and a spare card formatted at a different cluster size is the check that T4.1 is not overfitted to one geometry.
-11. 🔴 **The exact ALBUM/ARTIST bucketing hash — highest priority, confirmed live bug, not just a curiosity.** Narrowed to "a hash or truncated form of the name computed over a short-ish prefix" (§6.1) from a real 2026-07-12 device report, but the exact function isn't pinned down — observed collision prefix lengths range 4–18 characters. This is the most actionable open question in this document: it directly causes visible, user-facing browse corruption (wrong album counts, albums missing from the root list) on any sufficiently large real library, independent of anything a generator does. See **T1.4c** (offline, narrow the formula) and **T3.8** (on-device, confirm a rename-based fix). Also blocks a real fix for `cmd/libdump --tree`, currently known-broken for the same underlying reason (§6.2, T1.6).
+11. 🔴 **The exact ALBUM/ARTIST bucketing hash — highest priority, confirmed live bug, not just a curiosity.** Narrowed to "a hash or truncated form of the name computed over a short-ish prefix" (§6.1) from a real 2026-07-12 device report, but the exact function isn't pinned down — observed collision prefix lengths range 4–18 characters. This is the most actionable open question in this document: it directly causes visible, user-facing browse corruption (wrong album counts, albums missing from the root list) on any sufficiently large real library, independent of anything a generator does. See **T1.4c** (offline, narrow the formula) and **T3.8** (on-device, confirm a rename-based fix). `(*File).Reindex()` sidesteps the hash by grouping on exact decoded strings, and `cmd/libdump --tree` is fixed (bounded child walks + `v6` label resolution — T1.6); both have been in on-device use since July/August 2026 with zero issues.
 
 ---
 
@@ -465,6 +465,6 @@ and v6/v7/v8 arrays by grouping on the **exact** decoded Genre/Artist/Album stri
 distinct value. On the corpus this turns the device's 73 album nodes (10 merged) into 92 clean nodes
 with zero collisions. **Confirmed 2026-07-12 that the collision also affects GENRE**: the device
 merges genres sharing a prefix (e.g. `'10s Alternative` / `'10s Pop` / `'10s Rock` collapse into one
-`'10s Rock` bucket); the re-index separates them correctly. Caveat: `v7`'s purpose is still
-unidentified (emitted `= v6`), and while hand-edited *records* are hardware-confirmed (§4.1.1), a
-hand-built *index zone* is not yet — that is the remaining validation (TASKS.md T4.5).
+`'10s Rock` bucket); the re-index separates them correctly. `v7` is the inverse permutation of `v6`
+(§6.1), and the full generator/sync pipeline building hand-built index zones has been working on the
+real device since July/August 2026 with zero issues (TASKS.md T4.3/T4.5).

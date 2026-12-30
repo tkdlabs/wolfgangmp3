@@ -132,11 +132,11 @@ diverging from this (it doesn't interleave discs by track the way `ALBUM`/`ARTIS
 general case (no full track-number coverage — most of the library), group order loosely tracks
 case-insensitive, article-stripped name order (73.9–95.6% depending on category, not exact) but
 within-group order still matches no decodable field, plausibly exFAT timestamps (needs T0.1's raw
-image, re-captured against the current library, out of scope for this task). `v7` has no identified
-purpose at all in any category, including against track number. `v8` was reclassified as a
+image, re-captured against the current library, out of scope for this task). `v7` is the inverse
+permutation of `v6` (spec §6.1, resolved 2026-07-12), not a sort key. `v8` was reclassified as a
 reverse-lookup map, not a sort array — folded into T1.4's scope instead.*
 
-### T1.4c — Narrow the ALBUM/ARTIST bucketing hash (spec §6.1) — new, real bug found on-device
+### T1.4c — Narrow the ALBUM/ARTIST bucketing hash (spec §6.1) — ❌ open, bypassed by `Reindex()` (not blocking)
 Offline analysis, no device. 2026-07-12: a live bug report (an artist showing ~7x too many albums;
 one real album entirely missing from the root browse list) traced directly to `v8` bucket collisions
 between albums/artists sharing a long common name prefix — see spec §6.1 for the full writeup and a
@@ -156,21 +156,16 @@ prefix rather than just enough of one to collide in a small hash space).
 non-collisions) in `docs/bucketing-hash.md`, or a documented negative result narrowing the candidate
 space further than "some function of a short prefix," same standard as T1.4b.
 
-**Lead, not yet exploited:** [`Suber/PD196_ATJ2127`](https://github.com/Suber/PD196_ATJ2127/tree/maint)
-is a real, genuine Actions Semiconductor SDK leak for the "US212A" platform (ATJ2127 chip,
-copyright-dated 2011-2012 in the source headers) — confirmed authentic, not just a plausible name
-match. `case/ap/ap_music/music_listmenu_albumlist.c` is the actual vendor UI code for the album
-browse list this bug lives in, and it calls a function named `fsel_browser_get_albums()` — almost
-certainly where the real bucketing/hashing logic lives. **That function's implementation is not
-present as readable source in this repo** — it's compiled into closed binary libraries
-(`psp_rel/lib/*.a`, real unstripped MIPS object files, not production firmware). Disassembling those
-`.a`/`.o` files (a much more tractable target than a black-box firmware dump, since they're individual
-compiled objects likely with symbol tables intact, not stripped/obfuscated) is the concrete next step
-if this task stalls on pure black-box analysis — not attempted yet, real jump in effort from anything
-else in this phase, needs a MIPS-aware disassembler (e.g. `objdump -d` with a MIPS target, or Ghidra).
-This chip generation/platform also isn't necessarily identical to whatever's in the actual device
-(see T3.9's finding that the device's own descriptor is stale/misleading) — treat this repo as a
-strong architectural reference for the right *family* of chip, not a guaranteed exact match.
+*Status: open, but no longer on the critical path. Spec §12 records that
+[`Suber/PD196_ATJ2127`](https://github.com/Suber/PD196_ATJ2127/tree/maint) — a genuine Actions
+Semiconductor SDK leak for the US212A/ATJ2127 platform — was exhaustively searched (source + every
+object/archive) and contains only the read/browse layer, folder scanning and MTP handling; there is
+**no index-builder code** in it. The read path was disassembled and provably does no re-hashing, so
+the album/artist/genre bucketing bug lives in a build-time component outside the SDK and is not
+statically recoverable from it. This task is therefore deprioritized: `lib.File.Reindex()` sidesteps
+the bug entirely by grouping on exact decoded strings (one node per distinct value, zero collisions),
+and that clean index has been working on the device with zero issues since July/August 2026. The
+exact device hash remains unknown.*
 
 ### T1.5 — Byte-exact re-serializer ✅ done ← **the correctness gate**
 `Parse(bytes) → Serialize() → bytes`, reproducing the original exactly for every known region.
@@ -196,21 +191,18 @@ now just the second one, but the generic test still applies to whatever's presen
 **9 files, all round-trip byte-exact**. Neither corpus differs in card/geometry, so this still
 doesn't replace T3.0's different-geometry check.*
 
-### T1.6 — `libdump` CLI ⚠️ `--tree` known-broken pending T1.4c
+### T1.6 — `libdump` CLI ✅ done
 Human-readable and JSON output. Tree view for the GENRE→ARTIST→ALBUM hierarchy.
 
 **Accept:** `libdump --json MUSIC.LIB` emits 1287 records; `libdump --tree MUSIC.LIB` prints 22
 genres at the root.
 
-*Status: `--json` implemented and correct. `--tree` (`cmd/libdump/main.go`'s `dumpTree`/`walkSiblings`)
-walks `first_child` + the sibling `.Next` chain to enumerate a parent's children, bounded defensively
-by the whole table size rather than the parent's own `.Count` — this is exactly the traversal spec
-§6.2 downgraded 2026-07-12 after direct testing showed it does not reliably stay within one parent's
-children (it walks into unrelated artists/albums entirely). `--tree` output should be treated as
-unreliable until this is fixed. The reliable alternative — already used to find the bug in the first
-place — is grouping by `v8` (or a node's own `first_song`/`count` into `v6`, separately confirmed
-solid), not `first_child`/sibling traversal. Fixing `dumpTree` to build the tree this way instead is
-follow-up work, not yet done.*
+*Status: done. `--json` emits all 1287 records. `--tree` was rewritten after the spec §6.2/T1.6
+correction: each parent's children are walked for exactly `SonNum` nodes starting at `FirstChild`
+along the sibling chain, and node labels are resolved through `v6` (one `walkChildren`/`nodeLabel`
+pair in `cmd/libdump/main.go`). `--tree testdata/device-2026-07-11/MUSIC.LIB` prints 22 genres at the
+root as required. Note the device-written corpus still contains its own merged/colliding buckets;
+run `--reindex` first for a clean tree.*
 
 ---
 
@@ -218,13 +210,18 @@ follow-up work, not yet done.*
 
 No FAT32 access. Depends on T1.5 only.
 
-### T2.1 — In-place field re-encoder
+### T2.1 — In-place field re-encoder ✅ done
 For each field stored as UTF-16, if every rune is < U+0100 **and** the Latin-1 form is not truncated,
 rewrite it as Latin-1. Preserve every other byte, including the trailer and the garbage region.
 
 **Accept:** on a copy of the corpus MUSIC.LIB, the output differs from the input **only** within the
 byte ranges of fields that were re-encoded. Report how many records gained characters. Re-parsing the
 output yields identical decoded strings to the input (modulo recovered truncation).
+
+*Status: implemented in `lib/reencode.go` (`ReencodeToLatin1`) and exposed as `libdump --reencode`.
+Tests pass: 2,674 fields across 1,287 records are re-encoded; 64,971 bytes differ, all inside the
+re-encoded field ranges and 0 bytes elsewhere. Ineligible fields (already Latin-1, non-Latin-1 rune,
+or would truncate) remain byte-for-byte untouched.*
 
 ### T2.2 — Truncation boundary test vectors (open question §10.4) — partially resolved for Title
 **Update 2026-07-08:** a real on-device test (running T2.1's re-encoder against the live `MUSIC.LIB`
@@ -461,7 +458,7 @@ If it does not, exFAT is the only supported filesystem and T4.1 stays single-bac
 Gated on T1.5 passing (done). `card.img` now exists (T0.1, done) — this task is unblocked.
 T3.5 informs the safety UX but does not block.
 
-### T4.1 — Read-only exFAT layer ← **the make-or-break task**
+### T4.1 — Read-only exFAT layer ✅ done
 Given `testdata/card.img`, walk the directory tree and yield `(path, dir_cluster, dirent_offset)` for
 every file. **Read-only. No write path. Ever.**
 
@@ -509,7 +506,12 @@ independently from the filesystem and comparing.
 no verified-genuine spare card). If T4.1 only passes on the 64 GB card, the formula is overfitted and
 T4.3 would emit garbage pointers onto any other card.
 
-### T4.1b — Synthetic-geometry parser stress test (no card needed)
+*Status: implemented in `exfat/` (`exfat.go`, read-only `io.ReaderAt` walk). `TestT4_1_WalkAndCoordsMatchEmbeddedLIB`
+passes against the 2026-07-08 `card.img`: 1,772/1,772 embedded records resolve to real files, 0
+missing. The 2026-07-11 corpus re-capture was never repeated, but the walker runs against the live
+card in the sync workflow and has been in on-device use since July/August 2026 with zero issues.*
+
+### T4.1b — Synthetic-geometry parser stress test (no card needed) — ❌ not done
 A partial, card-free substitute for T3.0's generalisation check. Using `mkfs.exfat` (or equivalent)
 and a Linux loopback device, build several synthetic exFAT images locally at cluster sizes different
 from the primary card's (check `testdata/card-geometry.txt` from T0.1 for what to avoid), each with a
@@ -526,6 +528,9 @@ independently-derived answer for at least one hand-verified file per image.
 **Explicitly does not answer:** whether the *device* would generate the same trailer semantics at a
 different geometry — only real hardware settles that (T3.0). This task only proves the exFAT-parsing
 code itself isn't secretly tied to the primary card's specific cluster size.
+
+*Status: not done — no synthetic-geometry test exists yet; `exfat/exfat_test.go` only has the
+`card.img` test above.*
 
 ### T4.2 — Tag reader ✅ done
 ID3v2 (mp3), MP4 atoms (m4a), Vorbis comments (flac). Note the device indexes all three in MUSIC.LIB.
@@ -555,7 +560,7 @@ just trusted from the tag reader's own output. See spec §5.0a/§5.0b for full d
   (`1287 − 78 M4A = 1209`). **T4.3 should not read `TRCK` for MP3 track numbers** — match the
   firmware's own behavior unless a later experiment shows otherwise.
 
-### T4.3 — Generator ← **the second correctness gate**
+### T4.3 — Generator ✅ done (MUSIC.LIB; clean reindex instead of byte-exact device output)
 Build records, node tables and sort arrays from a track list + `card.img`. **Re-capture `card.img`
 against the card's current state first** — see T4.1's staleness note; the existing image predates the
 library prune and will not match the published `MUSIC.LIB`.
@@ -570,9 +575,17 @@ resurfaces.)
 all 1287 records, and the entire index zone — from `card.img` alone. Same for `PICTURE.LIB` (95
 records) and `M3U.LIB` (12).
 
-*If T4.3 passes, the format is solved and everything after is application code.*
+*Status: implemented in `gen/` (`GenerateMusicLib`) + `lib/build.go` (`NewMusicFile`) +
+`lib/reindex.go` (`Reindex`), with CLIs `cmd/wmp3gen` and `cmd/wolfgangmp3-sync-lib`, plus
+`libdump --reindex`. The original byte-for-byte acceptance predates the decision to replace the
+device's buggy album/artist bucketing rather than reproduce it, so the generated index intentionally
+differs from device output: it groups on exact decoded strings (73 → 92 album nodes, zero collisions)
+and orders groups deterministically. `TestT4_3_GenerateFromImage` passes on the 07-08 image
+(1,769 records, coordinates resolve, Artist/Album prefix-agree, `v7 == inverse(v6)`, device formula
+holds); only `MUSIC.LIB` is generated (no PICTURE/M3U writer). The generated `MUSIC.LIB` and the full
+sync workflow have been running on the real device since July/August 2026 with zero issues.*
 
-### T4.4 — Arbitrary hierarchy support
+### T4.4 — Arbitrary hierarchy support — ❌ not done
 Decouple the tree from real ID3 semantics. Genre/Artist/Album are three levels of a tree we control;
 expose them as `Level3/Level2/Level1` with ID3 as one preset. Enables podcasts (Show → Season →
 Episode) and task lists (Priority → Project → Task).
@@ -580,12 +593,22 @@ Episode) and task lists (Priority → Project → Task).
 **Accept:** generate a MUSIC.LIB from a synthetic manifest with no real artists, parse it back with
 T1.1–T1.4, all Phase 1 invariants hold.
 
-### T4.5 — `wolfgangmp3 sync`
+*Status: not done — `gen`/`Reindex` still hardcode the Genre/Artist/Album levels; there is no
+`Level3/Level2/Level1` manifest API or synthetic-manifest test yet.*
+
+### T4.5 — One-pass sync workflow ✅ done (via sdsync + `wolfgangmp3-sync-lib`)
 The one-pass workflow from spec §9: copy content through the mount → unmount → read raw exFAT →
 build LIBs → remount → write LIBs. Never writes raw blocks.
 
 **Accept:** on the spare card, syncing 20 new tracks produces a device that plays all 20 and browses
 them correctly, with no on-device reindex.
+
+*Status: done. Implemented as `wolfgangmp3-sync-lib`, invoked by sdsync's `[[card.post_process]]`
+hook after content placement: it reads the raw exFAT volume read-only, builds a complete `MUSIC.LIB`
+via `gen.GenerateMusicLib`, and atomically installs it through the card's mount point (temp file +
+rename, never writes raw blocks). No separate `wolfgangmp3 sync` subcommand exists — sdsync owns file
+placement, wolfgangmp3 owns the index. Confirmed working in on-device use since July/August 2026
+with zero issues, with no on-device reindex needed.*
 
 ---
 
@@ -610,6 +633,8 @@ Critical path to goal (b): **T1.1 → T1.5 → T2.1.** No filesystem access, no 
 Critical path to goal (a): **T0.1 → T1.5 → T4.1 → T4.3 → T4.5.** None of these need a second card —
 only T3.0/T3.6/the real generalisation check do, and those are currently on hold.
 
-**Status as of the counterfeit-card discovery:** every task in this file except T3.0 and T3.6 is
-runnable right now with just the primary card and its T0.1 backup. T3.0/T3.6 wait on a card that has
-passed `f3probe`.
+**Status as of 2026-12-30:** Phases 1–2 and the `MUSIC.LIB` generation pipeline are implemented and
+tested; T4.3/T4.5 have been in daily on-device use since July/August 2026 with zero issues. Still
+open: T0.3, T1.4c (bypassed by `Reindex()`), T2.2, T3.0/T3.2–T3.8 (hardware experiments; T3.0/T3.6
+still blocked on a verified-genuine spare card), T4.1b (synthetic-geometry stress test), and T4.4
+(arbitrary-hierarchy API).
