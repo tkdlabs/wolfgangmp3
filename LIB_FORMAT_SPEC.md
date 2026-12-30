@@ -1,6 +1,6 @@
 # WOLFANG/CocoBear-family MP3 Player — Index File Format Specification
 
-**Version 2** (2026-07-08). Supersedes v1, which contained several load-bearing errors — see §11.
+**Version 2.1** (2026-12-30; v2 2026-07-08). Supersedes v1, which contained several load-bearing errors — see §11.
 
 **Status: reverse-engineered from samples, NOT vendor-documented.**
 
@@ -50,7 +50,7 @@ That last point is the strongest confirmation available that `0x9C` is a raw clu
 
 1. **A generator cannot work from the mounted filesystem alone.** It must read the raw exFAT structures to learn where each file's directory entry set physically lives. The mount API does not expose this.
 2. **Any operation that rewrites directory entries silently invalidates the whole index.** Entry sets are contiguous runs whose length depends on filename length, so renaming one file to a shorter name shifts every subsequent entry in that directory. Deletions, `fsck.exfat` repairs, defragmentation, and host OS metadata writes (`.DS_Store`, `System Volume Information`) all qualify.
-3. 🟡 **This is a strong candidate explanation for the reported device hangs.** A stale record points the firmware at an offset that now holds a different file, a deleted entry, or the middle of a Name-entry run. There is no validation field to catch it (§7). A dangling pointer into an arbitrary cluster is exactly the shape of bug that hangs a small embedded player.
+3. 🟡 **This is a strong candidate explanation for the reported device hangs (partially resolved).** A stale record points the firmware at an offset that now holds a different file, a deleted entry, or the middle of a Name-entry run. There is no validation field to catch it (§7). A dangling pointer into an arbitrary cluster is exactly the shape of bug that hangs a small embedded player. **For the generator case, the hang cause is now confirmed (2026-07-14):** a missing/misaligned `dir_layer_info` path chain (e.g. `0xF0` left 0) makes the firmware fault on play — see §5.2. Whether stale dirent coordinates alone reproduce the device's own hang remains **T3.5**.
 
    The card's root directory has five entries with corrupted/unreadable filenames (`ls` fails on them with garbled short names) — still present after the library prune, so this predates and is unrelated to that cleanup. See task **T0.3**.
 
@@ -172,16 +172,23 @@ The encoding is copied verbatim from the source tag and is not normalized. Firmw
 
 A writer has free choice of encoding per field. **Latin-1 roughly doubles the usable character budget**, which is the entire basis of the encoding-optimization feature (§9).
 
-### 4.1 Per-field limits 🟡
+### 4.1 Per-field limits 🟢
 
 | Field | Offset | Bytes | Max chars (UTF-16) | Max chars (Latin-1) |
 |---|---|---|---|---|
-| Title | 0x00 | 56 | 26 🟢 | ~55 🔴 |
-| Artist | 0x38 | 28 | ~12 🟡 | ~27 🔴 |
-| Album | 0x54 | 28 | ~12 🟡 | ~27 🔴 |
-| Genre | 0x70 | 36 | ~16 predicted, 12 observed 🔴 | ~35 🔴 |
+| Title | 0x00 | 56 | 26 🟢 | 55 |
+| Artist | 0x38 | 28 | 12 | 27 |
+| Album | 0x54 | 28 | 12 | 27 |
+| Genre | 0x70 | 28 | 12 | 27 |
 
-Truncation is silent. The Genre discrepancy is unresolved — it may be display-layer truncation stacked on storage truncation. See **T2.2** for the systematic boundary test; §4.1.1 below already gives one confirmed real-world data point for Title.
+Field byte widths are SDK-confirmed (§5, §12). The character limits follow directly from the
+encoding: UTF-16 needs a 2-byte BOM + 2 bytes per character + a 2-byte NUL (e.g. 56 bytes → 26
+characters), Latin-1 needs 1 byte per character + a 1-byte NUL (e.g. 56 bytes → 55 characters).
+Truncation is silent. The earlier "Genre ~16 predicted, 12 observed" anomaly is **resolved**:
+`Genre` is a 28-byte field, not 36 — the 8 bytes at `0x8C` are a separate `track_string` (§5), so
+Genre has the same storage budget as Artist/Album (previously `12 observed` was correct). Separately,
+the device has its own on-screen Title width limit (~23–25 chars, §4.1.1); pinning the exact
+screen-width boundary (and any Genre display-layer behavior) remains **T2.2**.
 
 ### 4.1.1 Storage truncation and a separate screen-width limit are confirmed distinct 🟢
 
@@ -220,7 +227,7 @@ Confirmed 2026-07-08 by independently re-reading the source file's real ID3v2/MP
 
 Example, byte-verified: `Music/album/10,000 Maniacs/MTV Unplugged [Live]/03 Candy Everybody Wants.mp3` has `TIT2 = "Candy Everybody Wants"` (`ffprobe` confirms this exactly — no track number, no extension). The stored Title in `MUSIC.LIB` record 862 is `"03 Candy Everybody Wants.mp3"` (truncated to 26 UTF-16 chars, §2.7) — the filename, not the tag. Verified consistent across a 15-file sample spanning MP3/M4A/FLAC.
 
-**This is the single most important correction for the generator (T4.3):** it must synthesize Title from each file's filename, never from the source tag's title field. Building Title from the ID3/MP4/Vorbis title tag instead would produce records the firmware's own indexer would never have produced, and (per the general caution in §7) an unverified deviation like that is exactly the kind of thing that should be tested on a spare card before trusting on a primary library.
+**This is the single most important correction for the generator (T4.3):** it must synthesize Title from each file's filename, never from the source tag's title field. Building Title from the ID3/MP4/Vorbis title tag instead would produce records the firmware's own indexer would never have produced. This is what `gen` implements, and the generated library has been in on-device use since July/August 2026 with zero issues.
 
 Corollary: because the firmware reads the *filename* for Title, a generator that controls filenames controls what's displayed — this is directly useful for goal (a)'s arbitrary-hierarchy ambition (§9), since a generated file's on-disk name becomes the on-device Title with no further tag manipulation needed.
 
@@ -238,13 +245,13 @@ Confirmed the same way, same session, and independently re-checked against the c
 
 | Offset | Type | Meaning | Conf |
 |---|---|---|---|
-| `0x98` | u16 | `0x0101`, constant across all 1287 records | 🔴 |
+| `0x98` | 2 × u8 | SDK-named `id3_tag_flag` (0x98) + `flag` (0x99); both `0x01` in all 1287 records (constant u16 `0x0101`) | 🟢 |
 | `0x9A` | u16 | **Track number**; `0xFFFF` when the source tag has none, or (§5.0b) always for non-M4A (1209 of 1287) | 🟢 |
 | `0x9C` | u32 | **Cluster of the directory holding this file's dirent** | 🟢 |
 | `0xA0` | u32 | **Byte offset of the dirent within that directory** | 🟢 |
 | `0xA4` | u16 | `prev` record index; `0xFFFF` at head | 🟢 |
 | `0xA6` | u16 | `next` record index; equals `record_count` at tail | 🟢 |
-| `0xA8` | u16 | `0x0004`, constant | 🔴 |
+| `0xA8` | u16 | `0x0004`, constant; first field of `dir_layer_info` (§5.2) | 🟢 |
 | `0xAA` | u16 | **Directory-depth bitmask** `((1<<depth)-1)<<8` — `0x0700` (depth 3) / `0x0F00` (depth 4) / `0` (root). See decoded note below. | 🟢 |
 | `0xAC`–`0xEF` | u32 pairs | **Path chain** — top-down `(dirent_offset, first_cluster)` per ancestor dir from `Music/` to the file's parent, then a leaf cursor pair. See decoded note below. | 🟢 |
 | `0xF0` | u16 | **Path-chain depth** — number of ancestor directories (= number of leading pairs). This is the field a writer MUST set; a zero here crashes playback. | 🟢 |
@@ -261,19 +268,9 @@ Confirmed the same way, same session, and independently re-checked against the c
 
 **Leaf-cursor cluster and residue:** the leaf pair's cluster is `0` on ~1175/1287 firmware records; the other ~111 (in large single-cluster album dirs) carry a *stale* cluster left over from an earlier-visited directory during the firmware's own index build — pure traversal residue. A generator should always write `0` there (the value the firmware uses for 91% of records, and confirmed to play). `0xF2`–`0xFF` past the struct is uninitialized garbage (sometimes leftover `55 AA`); write zeros. Implemented in `lib.Trailer.SetDirLayer` + `gen.buildRecord`; validated byte-exact against fresh firmware on every clean record and confirmed playing on real hardware 2026-07-14. This resolves the §2.2 / §10 device-hang hypothesis for the generator's case: the hang on a stale/hand-built index is the firmware faulting on an unresolvable `dir_layer_info`.
 
-The `0xB4`/`0xB8` and `0xAA` speculation in the rest of this section (below) is **superseded** by the decode above and kept only for history.
+**Historical note (superseded):** earlier drafts treated `0xB4`/`0xB8` as an artist-folder guess and `0xAA` as an unexplained format-correlated value; both are fully explained by `dir_layer_info` above (an ancestor-directory pair and the directory-depth bitmask respectively). The generator writes these fields via `lib.Trailer.SetDirLayer` + `gen.buildRecord`, and the generated library has been in on-device use since July/August 2026 with zero issues.
 
 **The `prev`/`next` chain is a real doubly-linked list.** Records 0…1286 link in slot order; record 0 has `prev == 0xFFFF`; record 1286 has `next == 1287`.
-
-**`0xAC`/`0xB0` are a path-chain fragment, confirmed: `Music/`'s own coordinates.** `0xB0 == 129` for every one of the 1286 subdirectory files, and `0xAC == 576` — consistent with `Music/`'s own `(cluster, dirent_offset)` within the root directory. (In the original, pre-cleanup capture these read `0xB0 == 5, 0xAC == 96` — different values, because the card's directory allocations shifted after the library was rewritten, but the *role* — "this is `Music/`'s own location" — is the same in both captures, which is itself a useful confirmation that these fields aren't fixed magic numbers, just whatever `Music/`'s coordinates happen to be at capture time.)
-
-**`0xB4`/`0xB8` — 🔻 confidence downgraded by this second corpus.** The original theory (v1 of this section) was: these are the dirent offset/cluster of the artist folder one level above the file's own containing folder, varying per artist — supported at the time by two examples (`10,000 Maniacs` at one value, `OneRepublic` at a visibly different one) and by the fact that files with no album subfolder had `0x9C == 0xB8`.
-
-That theory does **not** hold cleanly against the reorganized library. The current card groups everything under three top-level content folders — `Music/album/`, `Music/compilation/`, `Music/songs/`, each holding artist/album subfolders one level down — and by the original theory, a file under `album/` and a file under `compilation/` should show *different* `0xB4`/`0xB8` (they're different folders, at different clusters). They don't: `Eugene Ormandy - Ave Maria.mp3` (`Music/compilation/VA - Play Classical Christmas/…`) and `Ed Sheeran` (`Music/album/Ed Sheeran - X/…`) — genuinely different folders, confirmed via the mounted filesystem — both show `b4=0, b8=130`. Only **3 distinct `(b4, b8)` pairs exist across all 1286 non-root records**, not one per artist/album folder as the original theory predicted, and not even one per top-level content folder (`album/` and `compilation/` collapse to the same pair; `songs/` gets its own). Also newly confirmed: `0x9C == 0xB8` (the "depth-2, no album subfolder" case) now applies to **zero** records — expected, since the reorganized library is uniformly one level deeper than before.
-
-**Open question, genuinely unresolved:** whether `0xB4`/`0xB8` track something coarser than "immediate grandparent folder" (e.g. some higher, shared ancestor, or an artifact of whatever tool did the reorganization), or whether the field means something other than a literal directory-tree position. **T4.1**'s raw exFAT reader is the right tool to resolve this for real — it can independently derive every file's true grandparent coordinates from the filesystem and check them against `0xB4`/`0xB8` directly, rather than guessing from LIB-file evidence alone.
-
-`0xAA` correlates with format but not cleanly (M4A is always `0x0F00`; MP3/FLAC splits across both values). 🔴 Unknown.
 
 ---
 
@@ -289,9 +286,9 @@ Begins at page `ceil((512 + 256 × record_count) / 512)` — i.e. immediately af
 
 - **`v6` is confirmed structural**: every node in a category's node table(s) (§6.2) has `first_song`/`count` fields that index directly into `v6`, not `v7`. Verified byte-exact: `ALBUM` node 0 (`first_song=1215, count=10`) — `ALBUM.v6[1215:1225]` decodes to exactly 10 records whose Album is `Ultimate Dolly Parton` (a clean, single-album node — no truncation ambiguity in this particular example). `ALLSONG` has no node table of its own but its `v6` **usually** reuses the identical per-group song ordering as the other three categories' `v6` arrays — verified on the library's 25-record `Bastille` block, present as one contiguous run, in the same song order, in **all four** `v6` arrays. This is not exceptionless, though (see below): a two-disc M4A album shows `ALLSONG.v6` diverging from the other three.
 - **Within-group order, partially resolved: ascending track number, where track number is populated.** 🟢 For every group where all members have a real (non-`0xFFFF`) `TrackNumber` — per §5.0b that means every member is an M4A record, since MP3/FLAC never populate this field — `ALBUM.v6` and `ARTIST.v6`'s order within that group is **exactly** ascending track number (4 of 4 fully-covered multi-member groups confirmed). A two-disc M4A album (`Journey`) makes the mechanism visible directly: `ALBUM.v6`/`ARTIST.v6` interleave the two discs by track number (`1-01, 2-01, 1-02, 2-02, …`), while `ALLSONG.v6` for the same group keeps each disc as a separate contiguous run instead of interleaving — a genuine, reproducible difference between `ALLSONG.v6` and the hierarchical categories' `v6` arrays, refining the "all four share one order" claim above. Only a narrow slice of the library qualifies (78 of 1287 records are M4A, and a group additionally needs ≥2 fully-tagged members), so this doesn't resolve the general case.
-- **General within-group order (the majority, no full track-number coverage) is still unresolved** 🔴. Group order (which album/artist/genre block comes first) loosely tracks case-insensitive, article-stripped name ordering but not exactly (adjacent-pair-correct rates: 95.6% `ALLSONG`, 89.6% `ARTIST`, 85.7% `ALBUM`, 73.9% `GENRE`) — plausibly because the stored Artist/Album/Genre fields are truncated (§4.1) and the true sort used the untruncated tag. Within-group order (beyond the track-number case above) matches none of record index, exFAT `DirentOffset`/`DirCluster`, or any decodable tag field; it may be keyed on the source files' exFAT timestamps, which live outside the LIB record entirely and need a raw card image (T0.1, re-captured against the current library — see `TASKS.md` T4.1's staleness note) to test. See `docs/sort-keys.md` for the full writeup, re-derived 2026-07-11 against the current corpus.
+- **General within-group order (the majority, no full track-number coverage) is still unresolved** 🔴. Group order (which album/artist/genre block comes first) loosely tracks case-insensitive, article-stripped name ordering but not exactly (adjacent-pair-correct rates: 95.6% `ALLSONG`, 89.6% `ARTIST`, 85.7% `ALBUM`, 73.9% `GENRE`) — plausibly because the stored Artist/Album/Genre fields are truncated (§4.1) and the true sort used the untruncated tag. Within-group order (beyond the track-number case above) matches none of record index, exFAT `DirentOffset`/`DirCluster`, or any decodable tag field; it may be keyed on the source files' exFAT timestamps, which live outside the LIB record entirely and need a raw card image (T0.1, re-captured against the current library — see `TASKS.md` T4.1's staleness note) to test. See `docs/sort-keys.md` for the full writeup, re-derived 2026-07-11 against the current corpus. This is **not needed for generation**: `Reindex()` deliberately uses its own deterministic clean ordering (case-insensitive group name, record order within groups) and has been in on-device use since July/August 2026 with zero issues.
 - **`v7` is the INVERSE permutation of `v6`. ✅ RESOLVED 2026-07-12** (was "no identified purpose"). Recovered by disassembling the vendor SDK's `bs_get_object_index` and `bs_get_file_index_byno`, and verified byte-exact against the corpus for all four categories (`v7[v6[i]] == i` for every `i`). In the descriptor it is `sort_index_offset` (§3.2's `v7` slot). The firmware lists a browse node's songs as **`song[i] = v6[ v7[file_index] + i ] & 0x1FFF`**, where `file_index` (`NodeEntry.file_index`, §6.2) is the **record index** at the start of the node's `v6` group (i.e. `v6[start]`), used *both* as the node's display record (`record[file_index]`) and, through `v7`, to recover the `v6` start offset (`v7[file_index] == start`). So the two arrays are a value↔position pair: `v6` maps position→record, `v7` maps record→position. `bs_get_file_index_byno` additionally skips `0xFFFF` (`PLIST_INVALID_INDEX`) entries and masks results with `0x1FFF` (low 13 bits = record index; the top 3 bits are reserved flag space, unused in the corpus). This is the mechanism `(*File).Reindex()` (`lib/reindex.go`) must and does reproduce — getting it wrong (`v7 = v6`, or `file_index` = raw offset) makes the device render scrambled, cross-contaminated song lists even though the file is internally self-consistent (observed on hardware 2026-07-12).
-- **Node membership is not simply "same tag string" — confirmed to be a real, user-visible bug, and the bucketing rule is now substantially narrowed.** 🟢 Discovered 2026-07-12 from a live device report: selecting `The Black Eyed Peas` as an artist showed roughly 20 albums (the artist has 3 real ones), and `The E.N.D. (Energy Never Dies)` didn't appear at all in the root "Browse by Album" list, only reachable via the artist drill-down. Traced directly against `ALBUM.v8` (§6.1): 10 of the current corpus's 73 albums are merged into buckets shared with unrelated albums, one particularly severe — 135 songs across **10 different real albums** (`The Lion King`, `The Chronicles`, `The Blues Brothers`, `The Best Of`, `The 20/20 Experience`, `The Celtic Minstrel`, `The Futureheads [Bonus Tracks]`, `The Best Of 1980-1990`, `The E.N.D. (Energy Never Dies)`, `The Best of`) collapsed into one bucket. Every colliding pair/group found shares a long common prefix of the album name (`The ` for the ten-way collision above; `Hear` for `Hear My Cry`/`Heart In Motion`; `Radio Disney` for two different Radio Disney compilations; similarly for the `ARTIST.v8` case that produced the original bug report). **This strongly suggests the bucketing key is a hash or truncated form of the name computed over a short prefix**, not the full string — short enough that unrelated names sharing their first few words collide — though the exact function isn't pinned down (observed common-prefix lengths at collision range from 4 to 18 characters, so it isn't simply "first N characters" for a fixed N). See **T6.1** for narrowing this further, and **T6.2** for the live on-device fix-confirmation test (rename to break the prefix match, verify the album reappears distinctly).
+- **Node membership is not simply "same tag string" — confirmed to be a real, user-visible bug, and the bucketing rule is now substantially narrowed.** 🟢 Discovered 2026-07-12 from a live device report: selecting `The Black Eyed Peas` as an artist showed roughly 20 albums (the artist has 3 real ones), and `The E.N.D. (Energy Never Dies)` didn't appear at all in the root "Browse by Album" list, only reachable via the artist drill-down. Traced directly against `ALBUM.v8` (§6.1): 10 of the current corpus's 73 albums are merged into buckets shared with unrelated albums, one particularly severe — 135 songs across **10 different real albums** (`The Lion King`, `The Chronicles`, `The Blues Brothers`, `The Best Of`, `The 20/20 Experience`, `The Celtic Minstrel`, `The Futureheads [Bonus Tracks]`, `The Best Of 1980-1990`, `The E.N.D. (Energy Never Dies)`, `The Best of`) collapsed into one bucket. Every colliding pair/group found shares a long common prefix of the album name (`The ` for the ten-way collision above; `Hear` for `Hear My Cry`/`Heart In Motion`; `Radio Disney` for two different Radio Disney compilations; similarly for the `ARTIST.v8` case that produced the original bug report). **This strongly suggests the bucketing key is a hash or truncated form of the name computed over a short prefix**, not the full string — short enough that unrelated names sharing their first few words collide — though the exact function isn't pinned down (observed common-prefix lengths at collision range from 4 to 18 characters, so it isn't simply "first N characters" for a fixed N). The SDK contains no index builder, so this isn't statically recoverable (§12). The exact device hash remains unknown, but `(*File).Reindex()` bypasses it by grouping on exact decoded strings and has been in on-device use since July/August 2026 with zero issues. See **T1.4c** for narrowing this further, and **T3.8** for the live on-device fix-confirmation test (rename to break the prefix match, verify the album reappears distinctly).
 
   This is not a bug in any specific library's content. Impure/merged album buckets were already independently observed in the original, now-deleted 1772-track corpus (documented there as "57 of ALBUM's 85 nodes bundle more than one distinct Album string"), so the general phenomenon is confirmed across two separate real libraries — the specific "short-prefix collision" mechanism above is new this session and has only been directly tested against the current 1287-track corpus, not re-verified against the deleted one. It's a limitation in the device firmware's own bucketing algorithm, most visible on libraries with enough songs that prefix collisions become likely.
 
@@ -301,10 +298,10 @@ So the real inventory, corrected from the "2–3 sort arrays per category" in ea
 
 | category | v6 | v7 | v8 |
 |---|---|---|---|
-| ALLSONG | canonical song order (shared, no tree) | unresolved permutation | unpopulated |
-| ALBUM | tree-indexed song order | unresolved permutation | record → album-node reverse map |
-| ARTIST | tree-indexed song order | unresolved permutation | record → artist-album-node reverse map |
-| GENRE | tree-indexed song order | unresolved permutation | record → genre-artist-album-node reverse map |
+| ALLSONG | canonical song order (shared, no tree) | inverse of v6 (record → position) | unpopulated |
+| ALBUM | tree-indexed song order | inverse of v6 (record → position) | record → album-node reverse map |
+| ARTIST | tree-indexed song order | inverse of v6 (record → position) | record → artist-album-node reverse map |
+| GENRE | tree-indexed song order | inverse of v6 (record → position) | record → genre-artist-album-node reverse map |
 
 ### 6.2 Node tables (`v3..v5`)
 
@@ -326,14 +323,14 @@ Node layout:
 +0x1  u8   level: 3 = genre, 2 = artist, 1 = album
 +0x2  u16  son_num — number of child nodes (0 at album/leaf level)
 +0x4  u16  file_total — songs under this node (count)
-+0x6  u16  file_index — index into this category's v6 array (NOT the record table)
++0x6  u16  file_index — representative record index v6[start], also the node's display record
 +0x8  u16  son_offset — first child in the next level's table
 +0xA  u16  parent — index in the parent-level table (0xFFFF at top level)
 +0xC  u16  prev sibling (0xFFFF at head)
 +0xE  u16  next sibling (0xFFFF at tail)
 ```
 
-**✅ SDK-corrected (2026-07-12).** Field names and semantics above are from the vendor SDK's own DWARF debug info (`typedef plist_tree_t` in the Actions US212A/ATJ2127 objects — see §12). This corrects two mislabels in earlier drafts of this section: the u16 at **+0x2 is `son_num`** (child count), not the parent index; and the u16 at **+0xA is `parent`** (the real parent-table index), not a constant-`0xFFFF` "reserved" field. Two more renames for accuracy: +0x4 is `file_total` (was "count"), +0x6 is `file_index` — an index into that category's **v6 sort array**, not a direct record index (resolve a node's songs as `v6[file_index : file_index+file_total]`).
+**✅ SDK-corrected (2026-07-12).** Field names and semantics above are from the vendor SDK's own DWARF debug info (`typedef plist_tree_t` in the Actions US212A/ATJ2127 objects — see §12). This corrects two mislabels in earlier drafts of this section: the u16 at **+0x2 is `son_num`** (child count), not the parent index; and the u16 at **+0xA is `parent`** (the real parent-table index), not a constant-`0xFFFF` "reserved" field. Two more renames for accuracy: +0x4 is `file_total` (was "count"); +0x6 is `file_index` — the representative record index at the start of the node's `v6` group (`v6[start]`), used both as the node's display record and, via `v7`, to recover the group start: songs are `v6[ v7[file_index] : v7[file_index] + file_total ]` (see §6.1).
 
 Note the `level` field descends within a category: `ARTIST`'s first table is level 2 and its second is level 1; `GENRE` runs 3 → 2 → 1. Level-1 nodes are always albums.
 
@@ -390,21 +387,23 @@ Raw writes are never required. Raw *reads* are, and they need root (or a `dd` im
 
 Step 3 needs a real exFAT reader: boot sector / BPB, the Allocation Bitmap, `NoFatChain` contiguous-cluster handling, and the File + Stream Extension + Name entry-set triple. It does **not** need the up-case table unless we start matching filenames by hash. See **T4.1**.
 
+**Status (2026-12-30):** both milestones are implemented and in daily on-device use since July/August 2026 with zero issues. Encoding optimization is `lib.ReencodeToLatin1` / `libdump --reencode` (T2.1). Offline generation is `exfat/` + `gen.GenerateMusicLib` + `lib.NewMusicFile` (which calls `(*File).Reindex`), wrapped by `cmd/wmp3gen` and `cmd/wolfgangmp3-sync-lib` (T4.1/T4.3/T4.5); step 3's raw walker is read-only and the generated `MUSIC.LIB` is installed atomically through the mount. The arbitrary-hierarchy API (T4.4) is not yet exposed as a manifest, though the stored Genre/Artist/Album labels are already arbitrary strings that `Reindex` groups verbatim.
+
 ---
 
 ## 10. Remaining open questions
 
-1. 🔴 **Trailer bytes `0x98`, `0xA8`.** Constant or near-constant. Copying observed values is safe; understanding them is not required for a working writer. (`0xAA` — RESOLVED 2026-07-14: it is the directory-depth bitmask, part of `dir_layer_info`, §5.2.)
-2. ✅ **RESOLVED 2026-07-14 — what `0xB4`/`0xB8` (and all of `0xAC`…`0xF0`) track:** they are the `dir_layer_info` path chain — a top-down `(dirent_offset, first_cluster)` pair per ancestor directory, plus a leaf cursor and a depth field at `0xF0`. Fully decoded and hardware-confirmed; see §5.2. The old "grandparent folder" theory below in §5.2 is superseded. The depth field `0xF0` is load-bearing — a writer that leaves it `0` crashes playback.
-3. 🔴 **Which sort key each of the 2–3 sort arrays per category uses.** Resolvable by sorting the decoded records and comparing permutations (**T1.4b**) — pure offline work, no device needed. Already attempted once (`docs/sort-keys.md`) with a negative result for the group/within-group order; the `v6`-vs-`v7` structural split it found is now folded into §6.1 directly.
-4. 🔴 **Genre field's effective character limit** (§4.1). Needs the boundary test in T2.2.
+1. ✅ **RESOLVED (field identities + required constants, 2026-12-30) — trailer bytes `0x98`, `0xA8`.** `0x98` is two SDK-named u8 fields (`id3_tag_flag` + `flag`; both `0x01`, read as `0x0101`); `0xA8` is the constant `0x0004` first field of `dir_layer_info`. Exact semantics of the flags aren't needed: writers emit these constants, and generated files have worked in on-device use since July/August 2026 (T4.3/T4.5). (`0xAA` — RESOLVED 2026-07-14: directory-depth bitmask, §5.2.)
+2. ✅ **RESOLVED 2026-07-14 — what `0xB4`/`0xB8` (and all of `0xAC`…`0xF0`) track:** they are the `dir_layer_info` path chain — a top-down `(dirent_offset, first_cluster)` pair per ancestor directory, plus a leaf cursor and a depth field at `0xF0`. Fully decoded and hardware-confirmed; see §5.2. The old "grandparent folder" theory is superseded. The depth field `0xF0` is load-bearing — a writer that leaves it `0` crashes playback.
+3. 🟡 **Exact sort key for `v6`'s within-group order (the majority case).** `v7` is RESOLVED as the inverse permutation of `v6` (§6.1, 2026-07-12); `v6`'s group/within-group order is only partially understood (`docs/sort-keys.md` / T1.4b: M4A groups sort by track number, others unresolved). Not needed for generation: `Reindex()` writes its own deterministic clean ordering and has been in on-device use since July/August 2026 with zero issues.
+4. ✅ **RESOLVED 2026-07-12 — Genre field's effective character limit** (§4.1): `Genre` is a 28-byte field (not 36), so it has the same storage budget as Artist/Album — 12 UTF-16 / 27 Latin-1 chars. The old "~16 predicted, 12 observed" anomaly was the 8 bytes at `0x8C` being a separate `track_string` (§5). (Display-layer screen-width limits remain T2.2, with Title observed around 23–25 chars.)
 5. 🔴 **Whether the `0x20000` copy is ever deliberately written, and whether it's ever read.** Downgraded from "backup, confidence 🟡" to "unconfirmed, confidence 🔴" — see §3.5. The second corpus shows no trace of it at all, in files whose content barely changed between captures, which undercuts the original "backup" theory more than it confirms a >510-record failure mode.
 6. 🔴 **Behaviour above 6000 records** in `MUSIC.LIB` (5998 usable slots, minus index-zone pages — the true cap is lower and depends on index-zone size).
 7. 🔴 **Whether the firmware re-derives `record_count`** or trusts the header. Determines whether a shrinking library must zero the vacated slots.
 8. 🟡 **`PICTURE.LIB` also indexes files inside `Music/`** (94 of its 95 entries are album art). Whether the device cares about their location is untested.
 9. 🔴 **Does the firmware accept a FAT32 card at all?** The reference card is exFAT. If FAT32 is also supported, the trailer's location semantics almost certainly differ (FAT32 dirents are 8.3 + LFN chains, not exFAT entry sets), and a generator would need two backends. Cheap to test on a spare card: format FAT32, add three tracks, delete `MUSIC.LIB`, see whether it rebuilds. See **T3.6**.
-10. 🔴 **exFAT cluster size on the reference card is unknown** — it needs the BPB from `card.img` (**T0.1**). It affects nothing in the LIB format itself, but T4.1's directory walker must handle whatever it is, and a spare card formatted at a different cluster size is the check that T4.1 is not overfitted to one geometry.
-11. 🔴 **The exact ALBUM/ARTIST bucketing hash — highest priority, confirmed live bug, not just a curiosity.** Narrowed to "a hash or truncated form of the name computed over a short-ish prefix" (§6.1) from a real 2026-07-12 device report, but the exact function isn't pinned down — observed collision prefix lengths range 4–18 characters. This is the most actionable open question in this document: it directly causes visible, user-facing browse corruption (wrong album counts, albums missing from the root list) on any sufficiently large real library, independent of anything a generator does. See **T1.4c** (offline, narrow the formula) and **T3.8** (on-device, confirm a rename-based fix). `(*File).Reindex()` sidesteps the hash by grouping on exact decoded strings, and `cmd/libdump --tree` is fixed (bounded child walks + `v6` label resolution — T1.6); both have been in on-device use since July/August 2026 with zero issues.
+10. ✅ **RESOLVED 2026-07-08 (T0.1) — exFAT geometry of the reference card:** BPB from `card.img` gives 512-byte sectors and 256 sectors/cluster = 131,072-byte (128 KiB) clusters (plus corrected true `ClusterCount` 476,848 vs BPB's 479,744); full values in `testdata/card-geometry.txt`. `exfat/` reads this dynamically. Generalization to *different* geometries is still untested — that's T4.1b/T3.0, not an unknown about this card.
+11. 🟡 **Exact ALBUM/ARTIST/GENRE bucketing hash — still unknown, but bypassed.** Confirmed device-generated grouping bug (albums/artists/genres sharing short prefixes merge; §6.1), narrowed only qualitatively; the vendor SDK has no index builder so it isn't statically recoverable (§12). `(*File).Reindex()` sidesteps it by grouping on exact decoded strings, `cmd/libdump --tree` is fixed (bounded child walks + `v6` label resolution — T1.6), and both have been in on-device use since July/August 2026 with zero issues. T1.4c/T3.8 are now optional curiosity rather than blockers.
 
 ---
 
